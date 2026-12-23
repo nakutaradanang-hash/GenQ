@@ -1,0 +1,6 @@
+{
+  "name": "Karsa Studio",
+  "description": "Minimalist one-prompt multimodal website generator with layered SVG graphics, 3D scenes, procedural video, Web Audio music, playable games, local offline AI, Cloud SQL sync, and Google Drive export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
