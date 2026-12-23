@@ -5,27 +5,33 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { Camera, ChevronDown, ChevronUp, Download, Upload } from 'lucide-react';
-import type { Scene3DPreset, Scene3DSpec } from '../types/studio';
+import { Camera, ChevronDown, ChevronUp, Download, Grid3x3, RotateCw, Upload } from 'lucide-react';
+import {
+  SCENE_3D_PRESETS,
+  type Scene3DLightingRig,
+  type Scene3DMaterialFinish,
+  type Scene3DPreset,
+  type Scene3DSpec,
+} from '../types/studio';
+import {
+  buildProcedural3DGroup,
+  computeScene3DStats,
+  createProceduralPbrMaps,
+  detectSoftwareGl,
+  disposeObject3D,
+  exportObjectToObjAscii,
+  exportObjectToStlBinary,
+  inspect3DBinaryHeader,
+  resolveLightingRig,
+  SCENE_3D_FINISHES,
+  SCENE_3D_LIGHTING_RIGS,
+  type ProceduralPbrMaps,
+  type Scene3DStats,
+  type Tracked3DPart,
+} from '../engines/scene3DEngine';
 import { downloadBlob, downloadTextFile, slugify } from '../utils/download';
 import { exportObjectToFbxAscii } from '../utils/fbxExporter';
 import type { RuntimeLimits } from '../engines/localAiRuntime';
-
-const PRESETS: Scene3DPreset[] = ['sculpture', 'station', 'lighthouse', 'courtyard'];
-
-function detectSoftwareGl(): boolean {
-  try {
-    const gl = document.createElement('canvas').getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return true;
-  }
-}
 
 function makeContactShadow(): THREE.Mesh {
   const c = document.createElement('canvas');
@@ -41,118 +47,12 @@ function makeContactShadow(): THREE.Mesh {
   }
   const tex = new THREE.CanvasTexture(c);
   const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(7.2, 7.2),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.75 }),
+    new THREE.PlaneGeometry(7.8, 7.8),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.72 }),
   );
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.015;
   return mesh;
-}
-
-function buildPresetGroup(spec: Scene3DSpec): { root: THREE.Group; parts: Array<{ obj: THREE.Object3D; baseY: number; offset: number }> } {
-  const root = new THREE.Group();
-  const parts: Array<{ obj: THREE.Object3D; baseY: number; offset: number }> = [];
-  const primaryMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(spec.primaryColor),
-    roughness: 0.32,
-    metalness: 0.55,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(spec.accentColor),
-    roughness: 0.22,
-    metalness: 0.78,
-  });
-  const matteMat = new THREE.MeshStandardMaterial({
-    color: spec.preset === 'station' ? '#334155' : '#D6D3D1',
-    roughness: 0.82,
-    metalness: 0.08,
-  });
-  const darkMat = new THREE.MeshStandardMaterial({
-    color: '#1E293B',
-    roughness: 0.6,
-    metalness: 0.25,
-  });
-
-  const track = (obj: THREE.Object3D, baseY: number, offset: number) => {
-    obj.position.y = baseY;
-    obj.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
-      }
-    });
-    root.add(obj);
-    parts.push({ obj, baseY, offset });
-  };
-
-  if (spec.preset === 'station') {
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.05, 1.6, 20), matteMat);
-    track(hub, 2.2, 0);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.16, 16, 48), primaryMat);
-    ring.rotation.x = Math.PI / 2;
-    track(ring, 2.2, 0.7);
-    const spokeA = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.14, 0.18), darkMat);
-    track(spokeA, 2.2, 0.35);
-    const spokeB = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 4.2), darkMat);
-    track(spokeB, 2.2, -0.35);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.75, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2), accentMat);
-    track(dome, 3.0, 1.15);
-    const thruster = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.9, 16), darkMat);
-    thruster.rotation.x = Math.PI;
-    track(thruster, 1.05, -0.95);
-    const solarL = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 0.9), primaryMat);
-    solarL.position.x = -2.7;
-    track(solarL, 2.2, 0.25);
-    const solarR = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 0.9), primaryMat);
-    solarR.position.x = 2.7;
-    track(solarR, 2.2, 0.25);
-  } else if (spec.preset === 'lighthouse') {
-    const rock = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.0, 0.65, 10), matteMat);
-    track(rock, 0.325, 0);
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 1.12, 3.2, 24), new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.78, metalness: 0.05 }));
-    track(tower, 2.25, 0.4);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.95, 0.7, 24), primaryMat);
-    track(band, 2.4, 0.7);
-    const deck = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.22, 24), darkMat);
-    track(deck, 3.9, 1.05);
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.75, 16), accentMat);
-    track(lantern, 4.38, 1.35);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(0.82, 0.7, 16), primaryMat);
-    track(roof, 5.1, 1.75);
-  } else if (spec.preset === 'courtyard') {
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.35, 4.2), matteMat);
-    track(plinth, 0.175, 0);
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.5, 2.1), new THREE.MeshStandardMaterial({ color: '#F5F5F4', roughness: 0.85, metalness: 0.02 }));
-    wall.position.z = -0.35;
-    track(wall, 1.1, 0.35);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.24, 2.6), primaryMat);
-    roof.position.z = -0.35;
-    track(roof, 1.98, 0.95);
-    const pool = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.12, 1.15), accentMat);
-    pool.position.z = 1.25;
-    track(pool, 0.41, 0.1);
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 1.4, 10), new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.9 }));
-    trunk.position.set(-1.75, 0, 1.15);
-    track(trunk, 1.05, 0.25);
-    const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 0), new THREE.MeshStandardMaterial({ color: '#15803D', roughness: 0.8 }));
-    crown.position.set(-1.75, 0, 1.15);
-    track(crown, 2.0, 0.85);
-  } else {
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.25, 0.4, 32), matteMat);
-    track(base, 0.2, 0);
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.95, 1.8, 6), darkMat);
-    track(column, 1.3, 0.45);
-    const torus = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.24, 20, 48), primaryMat);
-    torus.rotation.x = Math.PI / 5;
-    track(torus, 2.45, 0.95);
-    const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.62, 1), accentMat);
-    track(orb, 2.55, 1.45);
-    const cap = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.08, 12, 32), primaryMat);
-    cap.rotation.y = Math.PI / 2;
-    track(cap, 3.65, 1.9);
-  }
-
-  return { root, parts };
 }
 
 interface Scene3DStudioProps {
@@ -164,12 +64,14 @@ interface Scene3DStudioProps {
 export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
   const maxDpr = limits?.maxDpr ?? 2;
   const allowShadows = limits?.enableShadows ?? true;
+  const lowPolyBudget = maxDpr <= 1;
   const mountRef = useRef<HTMLDivElement | null>(null);
   const specRef = useRef<Scene3DSpec>(spec);
   const [dockOpen, setDockOpen] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
   const [customModelName, setCustomModelName] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
+  const [stats, setStats] = useState<Scene3DStats>({ meshes: 0, parts: 0, triangles: 0, vertices: 0 });
   const actionsRef = useRef<{
     rebuild: () => void;
     loadFile: (file: File) => Promise<void>;
@@ -179,9 +81,23 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
     exportGlb: () => void;
     exportGltf: () => void;
     exportFbx: () => void;
+    exportObj: () => void;
+    exportStl: () => void;
   } | null>(null);
 
   specRef.current = spec;
+
+  // Keyboard shortcut H to toggle Cinema / Zen mode (per Three.js studio UX pattern)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (e.key.toLowerCase() === 'h') setDockOpen((v) => !v);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -191,11 +107,12 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: isSoftwareGl,
     });
     const useShadows = allowShadows && !isSoftwareGl;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.08;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.shadowMap.enabled = useShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -209,39 +126,52 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
     scene.environment = envTex;
     pmrem.dispose();
 
+    const pbrMaps: ProceduralPbrMaps = createProceduralPbrMaps(lowPolyBudget ? 32 : 64, 4207, 2);
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    pbrMaps.bumpMap.anisotropy = maxAniso;
+    pbrMaps.roughnessMap.anisotropy = maxAniso;
+
     const camera = new THREE.PerspectiveCamera(42, (container.clientWidth || 640) / (container.clientHeight || 420), 0.1, 80);
-    camera.position.set(5.4, 3.8, 6.4);
+    camera.position.set(6.8, 4.4, 8.4);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 1.8, 0);
+    controls.target.set(0, 2.35, 0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.minDistance = 2.6;
-    controls.maxDistance = 16;
+    controls.maxDistance = 18;
+    controls.autoRotate = Boolean(specRef.current.autoRotate) && !isSoftwareGl;
+    controls.autoRotateSpeed = 1.1;
 
-    const hemi = new THREE.HemisphereLight('#DBEAFE', '#78716C', 0.9);
+    const hemi = new THREE.HemisphereLight('#DBEAFE', '#78716C', 0.95);
     scene.add(hemi);
 
     const key = new THREE.DirectionalLight('#FFF3DC', 2.2);
     key.position.set(6, 9, 5);
     key.castShadow = useShadows;
     key.shadow.mapSize.set(useShadows ? 1024 : 512, useShadows ? 1024 : 512);
-    key.shadow.camera.left = -6;
-    key.shadow.camera.right = 6;
-    key.shadow.camera.top = 6;
-    key.shadow.camera.bottom = -6;
+    key.shadow.camera.left = -7;
+    key.shadow.camera.right = 7;
+    key.shadow.camera.top = 7;
+    key.shadow.camera.bottom = -7;
     key.shadow.bias = -0.0005;
     key.shadow.normalBias = 0.02;
     scene.add(key);
 
-    const rim = new THREE.DirectionalLight('#93C5FD', 0.8);
-    rim.position.set(-5, 4, -5);
+    const rim = new THREE.DirectionalLight('#93C5FD', 0.85);
+    rim.position.set(-5, 4.5, -5);
     scene.add(rim);
 
     const ground = new THREE.Mesh(
-      new THREE.CircleGeometry(28, 48),
-      new THREE.MeshStandardMaterial({ color: '#E5E7EB', roughness: 0.92, metalness: 0.02 }),
+      new THREE.CircleGeometry(30, 48),
+      new THREE.MeshStandardMaterial({
+        color: '#E2E6EC',
+        roughness: 0.92,
+        metalness: 0.02,
+        bumpMap: pbrMaps.bumpMap,
+        bumpScale: 0.015,
+      }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
@@ -251,66 +181,72 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
     scene.add(shadowDisc);
 
     let currentGroup: THREE.Group | null = null;
-    let currentParts: Array<{ obj: THREE.Object3D; baseY: number; offset: number }> = [];
+    let currentParts: Tracked3DPart[] = [];
     let isCustomLoaded = false;
 
     let frameId = 0;
     let renderBusy = false;
     let renderDirty = false;
     let camTargetPos: THREE.Vector3 | null = null;
+    const _v = new THREE.Vector3();
+    const _size = new THREE.Vector3();
+    const _center = new THREE.Vector3();
+    const _box = new THREE.Box3();
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
+      let polls = 0;
       const poll = () => {
+        polls += 1;
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
+        if (state === gl.UNSIGNALED && polls < 40) {
+          frameId = window.setTimeout(poll, 8);
         } else {
           if (sync) gl.deleteSync(sync);
           frameId = window.setTimeout(cb, 80);
         }
       };
-      frameId = window.setTimeout(poll, 5);
+      frameId = window.setTimeout(poll, 8);
     }
 
     function applySceneState() {
       const s = specRef.current;
-      const bg = new THREE.Color(s.fogColor);
-      scene.background = bg;
-      scene.fog = new THREE.FogExp2(s.fogColor, 0.042);
-      key.color.setHSL(0.08 + (1 - s.lightWarmth) * 0.45, 0.45, 0.88);
+      const rig = resolveLightingRig(s.lightingRig, s.preset);
+      scene.background = new THREE.Color(rig.bgColor);
+      scene.fog = new THREE.FogExp2(rig.bgColor, rig.fogDensity);
+      hemi.color.set(rig.hemiSky);
+      hemi.groundColor.set(rig.hemiGround);
+      hemi.intensity = rig.hemiIntensity;
+      key.color.set(rig.keyColor);
+      key.intensity = rig.keyIntensity;
+      rim.color.set(rig.rimColor);
+      rim.intensity = rig.rimIntensity;
+      renderer.toneMappingExposure = rig.exposure;
+      controls.autoRotate = Boolean(s.autoRotate) && !isSoftwareGl;
+
+      if (ground.material instanceof THREE.MeshStandardMaterial) {
+        ground.material.color.set(rig.groundColor);
+      }
       for (const p of currentParts) {
         p.obj.position.y = p.baseY + p.offset * s.explodeAmount;
       }
-      if (ground.material instanceof THREE.MeshStandardMaterial) {
-        ground.material.color.set(s.preset === 'station' ? '#1E293B' : '#E5E7EB');
-      }
-    }
-
-    function disposeGroup(group: THREE.Group | null) {
-      if (!group) return;
-      scene.remove(group);
-      group.traverse((c) => {
-        if (c instanceof THREE.Mesh) {
-          c.geometry.dispose();
-          if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
-          else c.material.dispose();
-        }
-      });
     }
 
     function normalizeAndMountCustom(obj: THREE.Object3D, label: string) {
-      disposeGroup(currentGroup);
+      if (currentGroup) {
+        scene.remove(currentGroup);
+        disposeObject3D(currentGroup);
+      }
       const wrapper = new THREE.Group();
-      const box = new THREE.Box3().setFromObject(obj);
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-      const scale = 3.2 / maxDim;
+      _box.setFromObject(obj);
+      _box.getSize(_size);
+      _box.getCenter(_center);
+      const maxDim = Math.max(_size.x, _size.y, _size.z, 0.001);
+      const scale = 3.4 / maxDim;
       obj.scale.multiplyScalar(scale);
-      obj.position.set(-center.x * scale, -box.min.y * scale + 0.02, -center.z * scale);
+      obj.position.set(-_center.x * scale, -_box.min.y * scale + 0.02, -_center.z * scale);
       obj.traverse((child) => {
         if (child instanceof THREE.Mesh) {
           child.castShadow = useShadows;
@@ -323,6 +259,7 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
       isCustomLoaded = true;
       scene.add(wrapper);
       setCustomModelName(label);
+      setStats(computeScene3DStats(wrapper));
       setStatusMsg(`Loaded ${label}`);
       requestRender();
     }
@@ -333,11 +270,15 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         requestRender();
         return;
       }
-      disposeGroup(currentGroup);
-      const built = buildPresetGroup(specRef.current);
+      if (currentGroup) {
+        scene.remove(currentGroup);
+        disposeObject3D(currentGroup);
+      }
+      const built = buildProcedural3DGroup(specRef.current, pbrMaps, lowPolyBudget);
       currentGroup = built.root;
       currentParts = built.parts;
       scene.add(currentGroup);
+      setStats(computeScene3DStats(currentGroup));
       applySceneState();
       requestRender();
     }
@@ -358,7 +299,7 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         renderer.render(scene, camera);
         const done = () => {
           renderBusy = false;
-          if (renderDirty || camTargetPos) requestRender();
+          if (renderDirty || camTargetPos || controls.autoRotate) requestRender();
         };
         if (isSoftwareGl) afterDraw(done);
         else done();
@@ -376,6 +317,12 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         const lower = file.name.toLowerCase();
         const url = URL.createObjectURL(file);
         try {
+          const headBytes = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+          const preflight = inspect3DBinaryHeader(headBytes, file.name);
+          if (!preflight.ok) {
+            setStatusMsg(preflight.reason);
+            return;
+          }
           setStatusMsg(`Loading ${file.name}...`);
           if (lower.endsWith('.fbx')) {
             const loader = new FBXLoader();
@@ -399,9 +346,10 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         rebuild();
       },
       setCameraPreset: (p) => {
-        if (p === 'hero') camTargetPos = new THREE.Vector3(5.4, 3.8, 6.4);
-        else if (p === 'top') camTargetPos = new THREE.Vector3(0.2, 8.8, 2.2);
-        else camTargetPos = new THREE.Vector3(7.4, 2.1, 0.2);
+        if (p === 'hero') _v.set(6.8, 4.4, 8.4);
+        else if (p === 'top') _v.set(0.2, 10.6, 2.2);
+        else _v.set(9.0, 2.6, 0.2);
+        camTargetPos = _v.clone();
         requestRender();
       },
       exportPng: () => {
@@ -449,6 +397,18 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         downloadTextFile(`${slugify(specRef.current.title)}.fbx`, ascii, 'application/octet-stream');
         setStatusMsg('Exported FBX.');
       },
+      exportObj: () => {
+        if (!currentGroup) return;
+        const obj = exportObjectToObjAscii(currentGroup, specRef.current.title);
+        downloadTextFile(`${slugify(specRef.current.title)}.obj`, obj, 'text/plain;charset=utf-8');
+        setStatusMsg('Exported OBJ.');
+      },
+      exportStl: () => {
+        if (!currentGroup) return;
+        const stl = exportObjectToStlBinary(currentGroup);
+        downloadBlob(`${slugify(specRef.current.title)}.stl`, new Blob([stl as BlobPart], { type: 'model/stl' }));
+        setStatusMsg('Exported STL.');
+      },
     };
 
     rebuild();
@@ -456,10 +416,15 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
       renderer.compile(scene, camera);
     }
 
+    let lastW = container.clientWidth || 640;
+    let lastH = container.clientHeight || 420;
     const ro = new ResizeObserver(() => {
       if (!container) return;
       const w = container.clientWidth || 640;
       const h = container.clientHeight || 420;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -472,144 +437,331 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
       window.cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       controls.dispose();
+      disposeObject3D(currentGroup);
+      pbrMaps.dispose();
       envTex.dispose();
       renderer.dispose();
       actionsRef.current = null;
     };
-  }, [allowShadows, maxDpr]);
+  }, [allowShadows, maxDpr, lowPolyBudget]);
 
   useEffect(() => {
     actionsRef.current?.rebuild();
-  }, [spec.preset, spec.primaryColor, spec.accentColor, spec.fogColor, spec.lightWarmth, spec.explodeAmount]);
+  }, [
+    spec.preset,
+    spec.primaryColor,
+    spec.accentColor,
+    spec.fogColor,
+    spec.lightWarmth,
+    spec.explodeAmount,
+    spec.lightingRig,
+    spec.materialFinish,
+    spec.wireframe,
+    spec.autoRotate,
+  ]);
+
+  const triLabel = stats.triangles >= 1000 ? `${(stats.triangles / 1000).toFixed(1)}k` : String(stats.triangles);
 
   return (
-    <div className="relative overflow-hidden rounded-xl border border-neutral-200 bg-neutral-900 dark:border-neutral-800">
-      <div
-        ref={mountRef}
-        data-testid="scene-3d-canvas"
-        className="h-[460px] w-full sm:h-[540px]"
-      />
+    <div className="space-y-2 sm:space-y-0">
+      <div className="relative overflow-hidden rounded-xl border border-neutral-200 bg-neutral-900 dark:border-neutral-800">
+        <div
+          ref={mountRef}
+          data-testid="scene-3d-canvas"
+          className="h-[340px] w-full sm:h-[540px]"
+        />
 
-      <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2">
-        <div className="flex flex-col gap-1">
-          <div className="rounded-lg bg-black/60 px-3 py-1.5 text-xs font-medium text-white">
-            {customModelName ?? `${spec.title} · ${spec.preset}`}
-          </div>
-          {statusMsg && (
-            <div className="pointer-events-auto flex items-center gap-2 rounded-lg bg-black/60 px-2.5 py-1 text-[11px] text-white/90">
-              <span>{statusMsg}</span>
-              {customModelName && (
-                <button
-                  type="button"
-                  onClick={() => actionsRef.current?.clearCustom()}
-                  className="underline"
-                >
-                  Reset
-                </button>
-              )}
+        {/* Minimal top overlay — no backdrop-filter over WebGL */}
+        <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2">
+          <div className="flex max-w-[60%] flex-col gap-1">
+            <div className="hidden truncate rounded-lg bg-black/70 px-2.5 py-1.5 text-xs font-medium text-white sm:block">
+              {customModelName ?? spec.title}
             </div>
-          )}
+            <div className="inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-md bg-black/70 px-2 py-1 text-[11px] font-medium text-white/90 tabular-nums">
+              <span className="capitalize">{spec.preset}</span>
+              <span className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline">{stats.parts} parts</span>
+              <span>·</span>
+              <span>{triLabel} tris</span>
+            </div>
+            {statusMsg && (
+              <div className="pointer-events-auto flex w-fit items-center gap-2 rounded-md bg-black/70 px-2.5 py-1 text-[11px] text-white">
+                <span className="truncate">{statusMsg}</span>
+                {customModelName && (
+                  <button
+                    type="button"
+                    onClick={() => actionsRef.current?.clearCustom()}
+                    className="underline"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="pointer-events-auto relative flex shrink-0 items-center gap-1.5">
+            <label className="flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg bg-black/70 px-2.5 text-xs font-medium text-white hover:bg-black/85">
+              <Upload className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Upload</span>
+              <input
+                type="file"
+                accept=".glb,.gltf,.fbx"
+                className="hidden"
+                aria-label="Upload 3D GLB, GLTF, or FBX file"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void actionsRef.current?.loadFile(file);
+                  e.currentTarget.value = '';
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              aria-expanded={exportOpen}
+              aria-label="Export 3D file options"
+              onClick={() => setExportOpen((v) => !v)}
+              className="flex min-h-[36px] items-center gap-1 rounded-lg bg-black/75 px-2.5 text-xs font-medium text-white hover:bg-black/90"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export</span>
+              <ChevronDown className="h-3 w-3" />
+            </button>
+            {exportOpen && (
+              <div className="absolute top-10 right-0 z-20 flex w-32 flex-col overflow-hidden rounded-lg border border-white/15 bg-neutral-900 py-1 text-xs text-white shadow-lg">
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGlb(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">GLB (Binary)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGltf(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">GLTF (JSON)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportFbx(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">FBX (ASCII)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportObj(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">OBJ (Mesh)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportStl(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">STL (Print)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportPng(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">PNG Render</button>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="pointer-events-auto relative flex items-center gap-1.5">
-          <label className="min-h-[38px] cursor-pointer rounded-lg bg-black/60 px-3 text-xs font-medium text-white hover:bg-black/80 flex items-center gap-1.5">
-            <Upload className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Upload</span>
-            <input
-              type="file"
-              accept=".glb,.gltf,.fbx"
-              className="hidden"
-              aria-label="Upload 3D GLB, GLTF, or FBX file"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void actionsRef.current?.loadFile(file);
-                e.currentTarget.value = '';
-              }}
-            />
-          </label>
+
+        {/* Desktop floating bottom dock (inside viewport, collapsible for Zen mode) */}
+        <div className="pointer-events-none hidden sm:absolute sm:bottom-3 sm:left-1/2 sm:flex sm:w-[min(860px,96%)] sm:-translate-x-1/2 sm:flex-col sm:items-center">
           <button
             type="button"
-            aria-expanded={exportOpen}
-            aria-label="Export 3D file options"
-            onClick={() => setExportOpen((v) => !v)}
-            className="min-h-[38px] rounded-lg bg-black/65 px-3 text-xs font-medium text-white hover:bg-black/85 flex items-center gap-1"
+            onClick={() => setDockOpen((v) => !v)}
+            className="pointer-events-auto mb-1.5 flex min-h-[30px] items-center gap-1 rounded-full bg-black/70 px-3 text-xs font-medium text-white hover:bg-black/85"
           >
-            <Download className="h-3.5 w-3.5" /> Export <ChevronDown className="h-3 w-3" />
+            {dockOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+            {dockOpen ? 'Hide controls' : 'Controls'}
           </button>
-          {exportOpen && (
-            <div className="absolute top-11 right-0 z-20 flex w-28 flex-col overflow-hidden rounded-lg border border-white/15 bg-neutral-900 py-1 text-xs text-white shadow-lg">
-              <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGlb(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">GLB</button>
-              <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGltf(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">GLTF</button>
-              <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportFbx(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">FBX</button>
-              <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportPng(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">PNG</button>
+
+          {dockOpen && (
+            <div className="pointer-events-auto flex w-full flex-wrap items-center justify-between gap-2.5 rounded-xl bg-black/78 px-3.5 py-2.5 text-xs text-white">
+              <select
+                aria-label="3D scene preset"
+                value={spec.preset}
+                onChange={(e) => onChange({ ...spec, preset: e.target.value as Scene3DPreset })}
+                className="min-h-[34px] rounded-md bg-white/14 px-2 capitalize text-xs text-white"
+              >
+                {SCENE_3D_PRESETS.map((p) => (
+                  <option key={p} value={p} className="capitalize text-neutral-900">{p}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="3D lighting rig"
+                value={spec.lightingRig ?? resolveLightingRig(undefined, spec.preset).id}
+                onChange={(e) => onChange({ ...spec, lightingRig: e.target.value as Scene3DLightingRig })}
+                className="min-h-[34px] rounded-md bg-white/14 px-2 text-xs text-white"
+              >
+                {SCENE_3D_LIGHTING_RIGS.map((r) => (
+                  <option key={r.id} value={r.id} className="text-neutral-900">{r.label}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="3D material finish"
+                value={spec.materialFinish ?? 'balanced'}
+                onChange={(e) => onChange({ ...spec, materialFinish: e.target.value as Scene3DMaterialFinish })}
+                className="min-h-[34px] rounded-md bg-white/14 px-2 text-xs text-white"
+              >
+                {SCENE_3D_FINISHES.map((f) => (
+                  <option key={f.id} value={f.id} className="text-neutral-900">{f.label}</option>
+                ))}
+              </select>
+
+              <label className="flex items-center gap-1.5">
+                <span className="text-white/75">Explode</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={spec.explodeAmount}
+                  onChange={(e) => onChange({ ...spec, explodeAmount: Number(e.target.value) })}
+                  className="w-16 accent-blue-400"
+                />
+              </label>
+
+              <div className="flex items-center gap-1">
+                <input
+                  type="color"
+                  aria-label="Primary 3D color"
+                  value={spec.primaryColor}
+                  onChange={(e) => onChange({ ...spec, primaryColor: e.target.value })}
+                  className="h-7 w-7 cursor-pointer rounded border border-white/25 bg-transparent"
+                />
+                <input
+                  type="color"
+                  aria-label="Accent 3D color"
+                  value={spec.accentColor}
+                  onChange={(e) => onChange({ ...spec, accentColor: e.target.value })}
+                  className="h-7 w-7 cursor-pointer rounded border border-white/25 bg-transparent"
+                />
+                <button
+                  type="button"
+                  aria-label="Toggle wireframe mode"
+                  onClick={() => onChange({ ...spec, wireframe: !spec.wireframe })}
+                  className={`flex h-8 w-8 items-center justify-center rounded-md ${spec.wireframe ? 'bg-blue-600 text-white' : 'bg-white/14 text-white/80 hover:bg-white/24'}`}
+                >
+                  <Grid3x3 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Toggle auto rotate"
+                  onClick={() => onChange({ ...spec, autoRotate: !spec.autoRotate })}
+                  className={`flex h-8 w-8 items-center justify-center rounded-md ${spec.autoRotate ? 'bg-blue-600 text-white' : 'bg-white/14 text-white/80 hover:bg-white/24'}`}
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {(['hero', 'top', 'side'] as const).map((view) => (
+                  <button
+                    key={view}
+                    type="button"
+                    onClick={() => actionsRef.current?.setCameraPreset(view)}
+                    className="flex min-h-[30px] items-center gap-1 rounded-md bg-white/14 px-2 capitalize hover:bg-white/24"
+                  >
+                    <Camera className="h-3 w-3" /> {view}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
       </div>
 
-      <div className="pointer-events-none absolute bottom-3 left-1/2 w-[min(680px,94%)] -translate-x-1/2 flex flex-col items-center">
+      {/* Mobile ergonomic control card placed cleanly BELOW viewport (zero overlap with model) */}
+      <div className="rounded-xl border border-neutral-200 bg-white p-3 sm:hidden dark:border-neutral-800 dark:bg-[#161B20]">
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}
-          className="pointer-events-auto mb-1.5 min-h-[32px] rounded-full bg-black/65 px-3 text-xs font-medium text-white flex items-center gap-1"
+          className="flex min-h-[32px] w-full items-center justify-between text-xs font-semibold text-neutral-700 dark:text-neutral-200"
         >
-          {dockOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
-          {dockOpen ? 'Hide controls' : 'Controls'}
+          <span>Scene Controls</span>
+          {dockOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
         </button>
 
         {dockOpen && (
-          <div className="pointer-events-auto flex w-full flex-wrap items-center justify-between gap-3 rounded-xl bg-black/72 px-4 py-3 text-xs text-white">
-            <select
-              aria-label="3D scene preset"
-              value={spec.preset}
-              onChange={(e) => onChange({ ...spec, preset: e.target.value as Scene3DPreset })}
-              className="min-h-[36px] rounded-md bg-white/12 px-2.5 text-xs text-white"
-            >
-              {PRESETS.map((p) => (
-                <option key={p} value={p} className="text-neutral-900">{p}</option>
-              ))}
-            </select>
-
-            <label className="flex items-center gap-2">
-              <span className="text-white/75">Explode</span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={spec.explodeAmount}
-                onChange={(e) => onChange({ ...spec, explodeAmount: Number(e.target.value) })}
-                className="w-20 accent-blue-400"
-              />
-            </label>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                type="color"
-                aria-label="Primary 3D color"
-                value={spec.primaryColor}
-                onChange={(e) => onChange({ ...spec, primaryColor: e.target.value })}
-                className="h-8 w-8 cursor-pointer rounded border border-white/25 bg-transparent"
-              />
-              <input
-                type="color"
-                aria-label="Accent 3D color"
-                value={spec.accentColor}
-                onChange={(e) => onChange({ ...spec, accentColor: e.target.value })}
-                className="h-8 w-8 cursor-pointer rounded border border-white/25 bg-transparent"
-              />
+          <div className="mt-3 space-y-3 text-xs">
+            <div className="grid grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-neutral-500">Model</span>
+                <select
+                  aria-label="Mobile 3D scene preset"
+                  value={spec.preset}
+                  onChange={(e) => onChange({ ...spec, preset: e.target.value as Scene3DPreset })}
+                  className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+                >
+                  {SCENE_3D_PRESETS.map((p) => (
+                    <option key={p} value={p} className="capitalize">{p}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-neutral-500">Light</span>
+                <select
+                  aria-label="Mobile 3D lighting rig"
+                  value={spec.lightingRig ?? resolveLightingRig(undefined, spec.preset).id}
+                  onChange={(e) => onChange({ ...spec, lightingRig: e.target.value as Scene3DLightingRig })}
+                  className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2 dark:border-neutral-700 dark:bg-neutral-900"
+                >
+                  {SCENE_3D_LIGHTING_RIGS.map((r) => (
+                    <option key={r.id} value={r.id}>{r.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-neutral-500">Finish</span>
+                <select
+                  aria-label="Mobile 3D material finish"
+                  value={spec.materialFinish ?? 'balanced'}
+                  onChange={(e) => onChange({ ...spec, materialFinish: e.target.value as Scene3DMaterialFinish })}
+                  className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2 dark:border-neutral-700 dark:bg-neutral-900"
+                >
+                  {SCENE_3D_FINISHES.map((f) => (
+                    <option key={f.id} value={f.id}>{f.label}</option>
+                  ))}
+                </select>
+              </label>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center justify-between gap-3">
+              <label className="flex flex-1 items-center gap-2">
+                <span className="text-[11px] font-medium text-neutral-500">Explode</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={spec.explodeAmount}
+                  onChange={(e) => onChange({ ...spec, explodeAmount: Number(e.target.value) })}
+                  className="flex-1 accent-blue-600"
+                />
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  aria-label="Mobile primary color"
+                  value={spec.primaryColor}
+                  onChange={(e) => onChange({ ...spec, primaryColor: e.target.value })}
+                  className="h-8 w-8 rounded border border-neutral-300"
+                />
+                <input
+                  type="color"
+                  aria-label="Mobile accent color"
+                  value={spec.accentColor}
+                  onChange={(e) => onChange({ ...spec, accentColor: e.target.value })}
+                  className="h-8 w-8 rounded border border-neutral-300"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1.5">
               {(['hero', 'top', 'side'] as const).map((view) => (
                 <button
                   key={view}
                   type="button"
                   onClick={() => actionsRef.current?.setCameraPreset(view)}
-                  className="min-h-[32px] rounded-md bg-white/12 px-2.5 capitalize hover:bg-white/24 flex items-center gap-1"
+                  className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 capitalize font-medium dark:border-neutral-700 dark:bg-neutral-900"
                 >
-                  <Camera className="h-3 w-3" /> {view}
+                  {view}
                 </button>
               ))}
+              <button
+                type="button"
+                aria-label="Toggle mobile wireframe"
+                onClick={() => onChange({ ...spec, wireframe: !spec.wireframe })}
+                className={`min-h-[36px] rounded-lg font-medium flex items-center justify-center ${spec.wireframe ? 'bg-blue-600 text-white' : 'border border-neutral-200 bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900'}`}
+              >
+                <Grid3x3 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Toggle mobile auto rotate"
+                onClick={() => onChange({ ...spec, autoRotate: !spec.autoRotate })}
+                className={`min-h-[36px] rounded-lg font-medium flex items-center justify-center ${spec.autoRotate ? 'bg-blue-600 text-white' : 'border border-neutral-200 bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900'}`}
+              >
+                <RotateCw className="h-4 w-4" />
+              </button>
             </div>
           </div>
         )}

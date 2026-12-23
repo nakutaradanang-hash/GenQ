@@ -2,10 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildLayeredSvgMarkup,
+  buildStandaloneGameHtml,
   buildWebsiteHtml,
   createLocalProject,
+  generateLocal3DSpec,
+  generateLocalGameSpec,
   generateLocalWebSpec,
 } from './localGenerators';
+import {
+  buildEdlTimelineText,
+  buildSrtSubtitles,
+  buildVttSubtitles,
+  computeCameraTransform,
+  duplicateShot,
+  generateVideoShots,
+  inspectVideoBinaryHeader,
+  moveShot,
+  parseSubtitlesToShots,
+  resolveShotAtTime,
+  splitShotAt,
+  VIDEO_STYLE_PRESETS,
+} from './videoEngine';
 import { rankSemanticMatches } from './semanticSearch';
 import {
   calculateNextScore,
@@ -13,8 +30,31 @@ import {
   checkWordGuess,
   clampDt,
   computeDifficultyRamp,
+  computeTraumaShake,
+  computeWaveNumber,
+  countActiveAttackers,
+  createDeterministicStream,
+  createParticlePool,
+  dampSquashStretch,
+  deriveSessionSeed,
+  difficultySpeedMultiplier,
+  emitParticles,
   getPuzzleHint,
+  isCircleInViewport,
+  isRectInViewport,
+  stepCoyoteAndBuffer,
+  stepEnemyAiEntity,
+  stepParticlePool,
 } from './gameRules';
+import {
+  buildProcedural3DGroup,
+  computeScene3DStats,
+  disposeObject3D,
+  exportObjectToObjAscii,
+  exportObjectToStlBinary,
+  inspect3DBinaryHeader,
+  sampleTileableReliefField,
+} from './scene3DEngine';
 import * as THREE from 'three';
 import {
   buildSpatialMix,
@@ -25,10 +65,13 @@ import {
 import {
   buildOfflineArchitectureBlueprint,
   classifyDevice,
+  computeMemoryBudget,
   LOCAL_MODEL_REGISTRY,
   ModelMemoryGovernor,
   resolveRuntimeLimits,
   selectModelForKind,
+  shouldEvictCaches,
+  updateDynamicResolution,
 } from './localAiRuntime';
 import {
   detectLanguage,
@@ -212,5 +255,156 @@ test('ASCII FBX exporter serializes Three.js mesh geometry, indices, and normals
   assert.ok(fbx.includes('PolygonVertexIndex:'));
   assert.ok(fbx.includes('Normals:'));
 });
+
+test('MungilEngine dynamic resolution controller and memory budgets protect low-RAM Android', () => {
+  const ecoBudget = computeMemoryBudget('ultra-low');
+  assert.equal(ecoBudget.totalBudgetMb, 96);
+  assert.equal(shouldEvictCaches(80, ecoBudget), true);
+  assert.equal(shouldEvictCaches(42, ecoBudget), false);
+
+  const limits = resolveRuntimeLimits(classifyDevice({ deviceMemoryGB: 2, hardwareConcurrency: 4 }), 'auto');
+  const slow = updateDynamicResolution(limits, 60, 0.9);
+  assert.ok(slow.nextScale < 0.9);
+  assert.equal(slow.powerSaveActive, true);
+
+  const fast = updateDynamicResolution(limits, 12, 0.8);
+  assert.ok(fast.nextScale > 0.8);
+});
+
+test('deterministic session seeds and viewport culling helpers behave consistently', () => {
+  const a = deriveSessionSeed('Orbit Defender Bandung');
+  const b = deriveSessionSeed('Orbit Defender Bandung');
+  const c = deriveSessionSeed('Ocean Lighthouse');
+  assert.equal(a.masterSeed, b.masterSeed);
+  assert.equal(a.worldSeed, b.worldSeed);
+  assert.notEqual(a.worldSeed, c.worldSeed);
+
+  const s1 = createDeterministicStream(a.worldSeed);
+  const s2 = createDeterministicStream(a.worldSeed);
+  assert.equal(s1.next(), s2.next());
+  assert.equal(s1.int(1, 10), s2.int(1, 10));
+
+  const vp = { left: 0, right: 640, top: 0, bottom: 400 };
+  assert.equal(isCircleInViewport(100, 100, 12, vp), true);
+  assert.equal(isCircleInViewport(900, 100, 12, vp), false);
+  assert.equal(isRectInViewport(-20, 10, 30, 30, vp), true);
+  assert.equal(isRectInViewport(-200, 10, 20, 20, vp), false);
+});
+
+test('videoEngine supports storyboard presets, NLE timeline ops, SRT/VTT roundtrip, EDL, and binary headers', () => {
+  assert.ok(VIDEO_STYLE_PRESETS.some((p) => p.id === 'golden_hour'));
+  assert.ok(VIDEO_STYLE_PRESETS.some((p) => p.id === 'film_noir'));
+
+  const shots = generateVideoShots(['coffee', 'launch', 'story'], 'Coffee Launch', 10);
+  assert.equal(shots.length, 3);
+  const srt = buildSrtSubtitles(shots);
+  assert.ok(srt.includes('00:00:00,000 -->'));
+  assert.ok(srt.includes('Coffee Launch'));
+  const vtt = buildVttSubtitles(shots);
+  assert.ok(vtt.startsWith('WEBVTT'));
+  assert.ok(vtt.includes('00:00:00.000 -->'));
+
+  // Round-trip SRT & VTT import
+  const parsedSrt = parseSubtitlesToShots(srt);
+  assert.equal(parsedSrt.length, 3);
+  assert.equal(parsedSrt[0].caption, 'Coffee Launch');
+  const parsedVtt = parseSubtitlesToShots(vtt);
+  assert.equal(parsedVtt.length, 3);
+
+  // NLE split, duplicate, reorder, and playhead lookup
+  const split = splitShotAt(shots, 0, 0.5);
+  assert.equal(split.length, 4);
+  const dup = duplicateShot(shots, 1);
+  assert.equal(dup.length, 4);
+  const moved = moveShot(shots, 0, 2);
+  assert.equal(moved[2].id, shots[0].id);
+  const hit = resolveShotAtTime(shots, 4.2);
+  assert.equal(hit.index, 1);
+
+  // Ken Burns camera transform
+  const camStart = computeCameraTransform('zoom-in', 0);
+  const camEnd = computeCameraTransform('zoom-in', 1);
+  assert.ok(camEnd.scale > camStart.scale);
+
+  // CMX3600 EDL export
+  const edl = buildEdlTimelineText('Coffee Launch', shots, 30);
+  assert.ok(edl.includes('TITLE: COFFEE LAUNCH'));
+  assert.ok(edl.includes('FCM: NON-DROP FRAME'));
+
+  // Binary container sniffing (MP4 ftyp + WebM EBML)
+  const mp4Bytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+  const mp4Info = inspectVideoBinaryHeader(mp4Bytes, 'demo.mp4');
+  assert.equal(mp4Info.ok, true);
+  assert.equal(mp4Info.format, 'mp4');
+
+  const webmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]);
+  const webmInfo = inspectVideoBinaryHeader(webmBytes, 'clip.webm');
+  assert.equal(webmInfo.ok, true);
+  assert.equal(webmInfo.format, 'webm');
+});
+
+test('scene3DEngine builds 7 composite presets, relief field, OBJ/STL exporters, and GLB preflight', () => {
+  const relief = sampleTileableReliefField(32, 4207);
+  assert.equal(relief.length, 32 * 32);
+  assert.ok(relief[0] >= 0 && relief[0] <= 1);
+
+  for (const prompt of ['temple pavilion joglo', 'mars rover buggy', 'cyber monolith spire', 'coastal lighthouse']) {
+    const spec = generateLocal3DSpec(prompt);
+    const built = buildProcedural3DGroup(spec, undefined, true);
+    const st = computeScene3DStats(built.root);
+    assert.ok(st.parts >= 5, `${spec.preset} should have >= 5 parts`);
+    assert.ok(st.triangles > 80, `${spec.preset} should have valid geometry triangles`);
+
+    if (spec.preset === 'rover') {
+      const obj = exportObjectToObjAscii(built.root, spec.title);
+      assert.ok(obj.includes('v ') && obj.includes('f '));
+      const stl = exportObjectToStlBinary(built.root);
+      assert.equal(stl.length, 84 + new DataView(stl.buffer).getUint32(80, true) * 50);
+    }
+    disposeObject3D(built.root);
+  }
+
+  // Valid GLB v2 header magic "glTF"
+  const glb = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0]);
+  assert.equal(inspect3DBinaryHeader(glb, 'model.glb').ok, true);
+  assert.equal(inspect3DBinaryHeader(new Uint8Array([1, 2, 3]), 'bad.glb').ok, false);
+});
+
+test('upgraded gameRules handles particle pool, enemy AI FSM, coyote/buffer, and lane-racer export', () => {
+  const pool = createParticlePool(32);
+  const rng = createDeterministicStream(42).next;
+  emitParticles(pool, 100, 100, '#38BDF8', 12, rng);
+  assert.equal(pool.activeCount, 12);
+  stepParticlePool(pool, 0.1, 0);
+  assert.ok(pool.activeCount > 0);
+  stepParticlePool(pool, 2.0, 0);
+  assert.equal(pool.activeCount, 0);
+
+  const charger = { role: 'charger' as const, state: 'chase' as const, x: 100, y: 120, vx: 0, vy: 60, r: 18, hp: 2, windup: 0, flash: 0, phase: 0 };
+  const aiStep = stepEnemyAiEntity(charger, 200, 720, 100, 0.016, true);
+  assert.equal(aiStep.startedTelegraph, true);
+  assert.equal(charger.state, 'telegraph');
+  assert.equal(countActiveAttackers([charger]), 1);
+
+  const cb = stepCoyoteAndBuffer(true, 0, 0.1, 0.016);
+  assert.equal(cb.shouldJump, true);
+  const sq = dampSquashStretch({ scaleX: 1.2, scaleY: 0.8 }, 0.1);
+  assert.ok(sq.scaleX < 1.2 && sq.scaleY > 0.8);
+  assert.equal(computeWaveNumber(450), 3);
+  assert.ok(difficultySpeedMultiplier('hard') > difficultySpeedMultiplier('easy'));
+  assert.ok(computeTraumaShake(0.5, 10) > 0);
+
+  const racer = generateLocalGameSpec('neon cyber highway drift race car');
+  assert.equal(racer.archetype, 'lane-racer');
+  const html = buildStandaloneGameHtml(racer);
+  assert.ok(html.includes('lane-racer'));
+  assert.ok(html.includes('<!doctype html>'));
+
+  const puzzle = generateLocalGameSpec('relax word puzzle for seniors');
+  assert.equal(puzzle.archetype, 'glyph-grid');
+  assert.ok(buildStandaloneGameHtml(puzzle).includes('Unscramble'));
+});
+
+
 
 

@@ -397,3 +397,97 @@ export function buildOfflineArchitectureBlueprint(
     })),
   };
 }
+
+export interface MemoryBudgetAllocation {
+  tier: DeviceTier;
+  totalBudgetMb: number;
+  texturesMb: number;
+  meshesMb: number;
+  audioMb: number;
+  worldChunksMb: number;
+  particlesMb: number;
+  reserveMb: number;
+  evictThresholdMb: number;
+}
+
+/**
+ * Subsystem memory budget caps inspired by MungilEngine low-entry Android tuning
+ * (safe ceiling for 2GB RAM devices such as itel A70 WebView).
+ */
+export function computeMemoryBudget(tier: DeviceTier): MemoryBudgetAllocation {
+  if (tier === 'ultra-low') {
+    return {
+      tier,
+      totalBudgetMb: 96,
+      texturesMb: 36,
+      meshesMb: 20,
+      audioMb: 12,
+      worldChunksMb: 14,
+      particlesMb: 4,
+      reserveMb: 10,
+      evictThresholdMb: 78,
+    };
+  }
+  if (tier === 'low' || tier === 'mid') {
+    return {
+      tier,
+      totalBudgetMb: 192,
+      texturesMb: 76,
+      meshesMb: 40,
+      audioMb: 24,
+      worldChunksMb: 28,
+      particlesMb: 8,
+      reserveMb: 16,
+      evictThresholdMb: 158,
+    };
+  }
+  return {
+    tier,
+    totalBudgetMb: 384,
+    texturesMb: 160,
+    meshesMb: 84,
+    audioMb: 44,
+    worldChunksMb: 56,
+    particlesMb: 16,
+    reserveMb: 24,
+    evictThresholdMb: 320,
+  };
+}
+
+export function getHeapMb(): number {
+  if (typeof performance !== 'undefined') {
+    const perf = performance as Performance & { memory?: { usedJSHeapSize: number } };
+    if (perf.memory?.usedJSHeapSize) {
+      return Math.round((perf.memory.usedJSHeapSize / (1024 * 1024)) * 10) / 10;
+    }
+  }
+  return 0;
+}
+
+export function shouldEvictCaches(currentHeapMb: number, budget: MemoryBudgetAllocation): boolean {
+  return Number.isFinite(currentHeapMb) && currentHeapMb >= budget.evictThresholdMb;
+}
+
+/**
+ * EMA dynamic resolution controller (adapted from MungilEngine):
+ * scales internal canvas buffer between 0.60x and 1.00x to hold stable frame pacing.
+ */
+export function updateDynamicResolution(
+  limits: RuntimeLimits,
+  emaFrameMs: number,
+  currentScale: number,
+  minScale = 0.6,
+  maxScale = 1.0,
+): { nextScale: number; powerSaveActive: boolean } {
+  const budgetMs = 1000 / Math.max(24, limits.videoFpsCap);
+  let nextScale = currentScale;
+  if (emaFrameMs > budgetMs * 1.16) {
+    nextScale = Math.max(minScale, currentScale - 0.04);
+  } else if (emaFrameMs < budgetMs * 0.78) {
+    nextScale = Math.min(maxScale, currentScale + 0.02);
+  }
+  const rounded = Math.round(nextScale * 100) / 100;
+  const powerSaveActive = rounded <= 0.68 || emaFrameMs > budgetMs * 1.25 || limits.tier === 'ultra-low';
+  return { nextScale: rounded, powerSaveActive };
+}
+

@@ -115,6 +115,22 @@ export const LOCAL_KNOWLEDGE_BASE: KnowledgeDoc[] = [
     en: 'Persist every edit locally in IndexedDB immediately so offline sessions never lose work. When connectivity and sign-in return, sync records to PostgreSQL (Cloud SQL) using user-scoped IDs and offer one-tap Google Drive backup for portable archives.',
     idn: 'Simpan setiap perubahan langsung ke IndexedDB agar kerja offline tidak pernah hilang. Saat online dan sudah masuk akun, sinkronkan data ke PostgreSQL (Cloud SQL) dan sediakan cadangan Google Drive satu ketukan.',
   },
+  {
+    id: 'storyboard-subtitles',
+    topic: 'Multi-Shot Video Storyboard & Subtitles',
+    tags: ['storyboard', 'shot', 'scene', 'subtitle', 'caption', 'srt', 'vtt', 'webvtt', 'agnes', 'narration', 'tts', 'transition', 'multi-shot', 'takari'],
+    kind: 'video',
+    en: 'Multi-shot video mode splits one prompt into timed shots with fade/slide transitions, cinematic style presets (Documentary, Golden Hour, Blockbuster, Film Noir, Moody Drama, Watercolor), live burned-in captions, TTS narration, and downloadable SRT/WebVTT subtitle files — running fully offline.',
+    idn: 'Mode video multi-shot membagi satu prompt menjadi beberapa adegan berdurasi dengan transisi fade/slide, preset gaya sinematik (Documentary, Golden Hour, Blockbuster, Film Noir, Moody Drama, Watercolor), subtitle langsung di layar, narasi TTS, serta ekspor file SRT/WebVTT sepenuhnya offline.',
+  },
+  {
+    id: 'mungil-eco-engine',
+    topic: 'MungilEngine Low-RAM Eco Tuning',
+    tags: ['mungil', 'eco', 'itel', 'a70', 'dynamic', 'resolution', 'culling', 'seed', 'prng', 'fnv1a', 'budget', 'heap', 'ema', 'mobile', 'android'],
+    kind: 'game',
+    en: 'Integrated MungilEngine primitives keep mobile gameplay crisp on 2GB RAM Android phones: EMA dynamic resolution scaling (0.60x–1.00x), strict subsystem memory budgets (96 MB ultra-low eco cap), zero-GC viewport culling, and deterministic FNV-1a/Xorshift32 prompt seeds.',
+    idn: 'Utilitas MungilEngine yang dilebur menjaga performa game mulus di Android RAM 2GB: penskalaan resolusi dinamis EMA (0.60x–1.00x), batas memori subsistem ketat (96 MB mode eco ultra-low), viewport culling nol-GC, dan seed deterministik FNV-1a/Xorshift32 dari prompt.',
+  },
 ];
 
 export function detectLanguage(text: string): 'en' | 'id' {

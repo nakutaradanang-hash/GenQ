@@ -421,7 +421,7 @@ export default function App() {
   return (
     <div className="flex min-h-screen flex-col bg-[#FAFAFA] text-[#111827] dark:bg-[#0E1114] dark:text-[#F3F4F6]">
       {/* Minimal 3-Zone Top Header (56px) */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-neutral-200/80 bg-[#FAFAFA]/95 px-4 sm:px-6 dark:border-neutral-800 dark:bg-[#0E1114]/95">
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-neutral-200 bg-[#FAFAFA] px-4 sm:px-6 dark:border-neutral-800 dark:bg-[#0E1114]">
         <button
           type="button"
           onClick={() => {

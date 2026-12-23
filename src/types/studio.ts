@@ -53,7 +53,10 @@ export interface SvgSpec {
   layers: SvgLayer[];
 }
 
-export type Scene3DPreset = 'station' | 'lighthouse' | 'courtyard' | 'sculpture';
+export const SCENE_3D_PRESETS = ['sculpture', 'station', 'lighthouse', 'courtyard', 'pavilion', 'rover', 'spire'] as const;
+export type Scene3DPreset = (typeof SCENE_3D_PRESETS)[number];
+export type Scene3DLightingRig = 'studio' | 'golden' | 'noir' | 'cyber';
+export type Scene3DMaterialFinish = 'balanced' | 'metal' | 'ceramic' | 'matte';
 
 export interface Scene3DSpec {
   preset: Scene3DPreset;
@@ -64,6 +67,22 @@ export interface Scene3DSpec {
   lightWarmth: number; // 0..1
   autoRotate: boolean;
   explodeAmount: number; // 0..1
+  lightingRig?: Scene3DLightingRig;
+  materialFinish?: Scene3DMaterialFinish;
+  wireframe?: boolean;
+}
+
+export type VideoCameraMotion = 'static' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+export type VideoCaptionPosition = 'top' | 'center' | 'bottom';
+export type VideoAudioBed = 'none' | 'ambient' | 'pulse' | 'warm';
+
+export interface VideoShot {
+  id: string;
+  durationSec: number;
+  caption: string;
+  visualNote: string;
+  transition: 'cut' | 'fade' | 'slide';
+  cameraMotion?: VideoCameraMotion;
 }
 
 export interface VideoSpec {
@@ -77,6 +96,16 @@ export interface VideoSpec {
   durationSec: number;
   fps: 24 | 30 | 60;
   sourceImageDataUrl?: string;
+  stylePreset?: string;
+  shots?: VideoShot[];
+  showSubtitles?: boolean;
+  captionPosition?: VideoCaptionPosition;
+  narrationEnabled?: boolean;
+  audioBed?: VideoAudioBed;
+  brightness?: number; // 0.6..1.4
+  contrast?: number;   // 0.6..1.5
+  saturation?: number; // 0..1.8
+  speed?: number;      // 0.5..2.0
 }
 
 export type AudioGenre = 'lofi' | 'ambient' | 'chiptune' | 'synthwave' | 'acoustic';
@@ -91,7 +120,9 @@ export interface AudioSpec {
   ttsScript: string;
 }
 
-export type GameArchetype = 'orbit-defender' | 'sky-hopper' | 'glyph-grid';
+export const GAME_ARCHETYPES = ['orbit-defender', 'sky-hopper', 'lane-racer', 'glyph-grid'] as const;
+export type GameArchetype = (typeof GAME_ARCHETYPES)[number];
+export type GameDifficulty = 'easy' | 'normal' | 'hard';
 
 export interface GameSpec {
   title: string;
@@ -100,6 +131,8 @@ export interface GameSpec {
   accentColor: string;
   bgColor: string;
   speedScale: number; // 0.7..1.5
+  difficulty?: GameDifficulty;
+  seed?: number;
   words?: string[];
 }
 
