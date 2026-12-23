@@ -1,4 +1,5 @@
-export type ProjectKind = 'web' | 'svg' | '3d' | 'video' | 'audio' | 'game' | 'research';
+export const PROJECT_KINDS = ['web', 'svg', '3d', 'video', 'audio', 'game', 'research'] as const;
+export type ProjectKind = (typeof PROJECT_KINDS)[number];
 
 export type EngineMode = 'local' | 'gemini';
 

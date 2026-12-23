@@ -8,10 +8,11 @@ export interface SearchMatch {
   score: number;
 }
 
-export function tokenize(text: string): string[] {
+export function tokenize(text: string, keepSymbols = false): string[] {
+  const pattern = keepSymbols ? /[^\p{L}\p{N}._-]+/gu : /[^\p{L}\p{N}\s]/gu;
   return text
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(pattern, ' ')
     .split(/\s+/)
     .filter((token) => token.length >= 2);
 }

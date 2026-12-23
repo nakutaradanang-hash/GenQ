@@ -1,4 +1,5 @@
 import type { ChatMessage, ProjectKind } from '../types/studio';
+import { tokenize } from './semanticSearch';
 
 export type LocalIntent =
   | 'create'
@@ -116,14 +117,6 @@ export const LOCAL_KNOWLEDGE_BASE: KnowledgeDoc[] = [
   },
 ];
 
-function tokenize(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}._-]+/gu, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length > 1);
-}
-
 export function detectLanguage(text: string): 'en' | 'id' {
   const idWords = /\b(dan|yang|untuk|dengan|dari|atau|tidak|bisa|buat|buatkan|jelaskan|bagaimana|gimana|tolong|saya|aku|kamu|di|ke|ini|itu|adalah|cara|fitur|warna|gambar|suara|file|unggah|unduh|simpan|hemat|cepat|ringan|desain|tampilan|layar|hp|ponsel)\b/i;
   return idWords.test(text) ? 'id' : 'en';
@@ -160,7 +153,7 @@ export function detectIntent(text: string): LocalIntent {
  * Lightweight BM25-inspired retriever over LOCAL_KNOWLEDGE_BASE (zero external calls).
  */
 export function retrieveKnowledge(query: string, limit = 2): KnowledgeDoc[] {
-  const tokens = tokenize(query);
+  const tokens = tokenize(query, true);
   if (tokens.length === 0) return [];
   const docCount = LOCAL_KNOWLEDGE_BASE.length;
   const df = new Map<string, number>();

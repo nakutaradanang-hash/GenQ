@@ -558,8 +558,7 @@ export function createLocalProject(prompt: string, kind: ProjectKind): StudioPro
 }
 
 export function buildWebsiteHtml(spec: WebSpec): string {
-  const esc = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const esc = escapeXml;
 
   const featuresHtml = spec.features
     .map(
@@ -685,7 +684,7 @@ export function buildWebsiteHtml(spec: WebSpec): string {
 }
 
 export function buildStandaloneGameHtml(spec: GameSpec): string {
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const esc = escapeXml;
   const safeJson = JSON.stringify(spec).replace(/</g, '\\u003c');
   return `<!doctype html>
 <html lang="en">

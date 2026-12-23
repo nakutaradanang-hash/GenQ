@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Mic, MicOff, Send, Volume2 } from 'lucide-react';
 import { generateLocalBrainReply } from '../engines/localAiBrain';
 import type { ChatMessage, EngineMode, ProjectKind } from '../types/studio';
+import { getSpeechRecognitionCtor, speakText } from '../utils/speech';
 
 const ROLES = [
   { id: 'architect', label: 'Web Architect', prompt: 'You are a concise web architect helping design minimalist, fast, mobile-first websites.' },
@@ -32,16 +33,11 @@ export function ChatView({ engine, online, onGenerateFromChat }: ChatViewProps) 
   const role = ROLES.find((r) => r.id === roleId) || ROLES[0];
 
   const speak = (text: string) => {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-    }
+    speakText(text);
   };
 
   const handleVoice = () => {
-    const SR = (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any })
-      .SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+    const SR = getSpeechRecognitionCtor();
     if (!SR) return;
     const recog = new SR();
     recog.lang = 'en-US';

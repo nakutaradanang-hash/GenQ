@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Cloud, FolderOpen, HardDrive, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { rankSemanticMatches } from '../engines/semanticSearch';
-import type { ProjectKind, StudioProject } from '../types/studio';
+import { PROJECT_KINDS, type ProjectKind, type StudioProject } from '../types/studio';
 
-const FILTERS: Array<'all' | ProjectKind> = ['all', 'web', 'svg', '3d', 'video', 'audio', 'game', 'research'];
+const FILTERS: Array<'all' | ProjectKind> = ['all', ...PROJECT_KINDS];
 
 interface LibraryViewProps {
   projects: StudioProject[];

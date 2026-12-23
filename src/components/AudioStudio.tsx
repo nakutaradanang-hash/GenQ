@@ -3,6 +3,7 @@ import { Download, Mic, MicOff, Pause, Play, Upload, Volume2 } from 'lucide-reac
 import { buildSpatialMix, type AudioChannelMode } from '../engines/wavEncoder';
 import type { AudioGenre, AudioSpec } from '../types/studio';
 import { downloadBlob, slugify } from '../utils/download';
+import { getSpeechRecognitionCtor, speakText } from '../utils/speech';
 
 const TRACK_LABELS = ['Kick', 'Snare', 'Hat', 'Lead'];
 const GENRES: AudioGenre[] = ['lofi', 'ambient', 'chiptune', 'synthwave', 'acoustic'];
@@ -233,13 +234,9 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
   };
 
   const handleSpeak = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (!speakText(spec.ttsScript || spec.title)) {
       setNotice('Speech preview is not supported in this browser.');
-      return;
     }
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(spec.ttsScript || spec.title);
-    window.speechSynthesis.speak(utter);
   };
 
   const handleMicToggle = () => {
@@ -248,9 +245,7 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
       setListening(false);
       return;
     }
-    const SR = (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any })
-      .SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+    const SR = getSpeechRecognitionCtor();
     if (!SR) {
       setNotice('Live microphone transcription requires a supported browser.');
       return;
