@@ -1,5 +1,6 @@
 import type { ChatMessage, ProjectKind } from '../types/studio';
 import { tokenize } from './semanticSearch';
+import type { LocalAiMemoryState } from './localAiMemory';
 
 export type LocalIntent =
   | 'create'
@@ -33,6 +34,7 @@ export interface LocalBrainReply {
   language: 'en' | 'id';
   matchedTopics: string[];
   model: string;
+  taughtNote?: string;
 }
 
 export const LOCAL_KNOWLEDGE_BASE: KnowledgeDoc[] = [
@@ -131,6 +133,60 @@ export const LOCAL_KNOWLEDGE_BASE: KnowledgeDoc[] = [
     en: 'Integrated MungilEngine primitives keep mobile gameplay crisp on 2GB RAM Android phones: EMA dynamic resolution scaling (0.60x–1.00x), strict subsystem memory budgets (96 MB ultra-low eco cap), zero-GC viewport culling, and deterministic FNV-1a/Xorshift32 prompt seeds.',
     idn: 'Utilitas MungilEngine yang dilebur menjaga performa game mulus di Android RAM 2GB: penskalaan resolusi dinamis EMA (0.60x–1.00x), batas memori subsistem ketat (96 MB mode eco ultra-low), viewport culling nol-GC, dan seed deterministik FNV-1a/Xorshift32 dari prompt.',
   },
+  {
+    id: 'loomis-character',
+    topic: 'Loomis Head & Bridgman/Proko Character Rig',
+    tags: ['loomis', 'human', 'character', 'portrait', 'head', 'face', 'anatomy', 'reilly', 'bridgman', 'proko', 'pose', 'contrapposto', 'chibi', 'karakter', 'manusia', 'wajah', 'anatomi', 'sketsa'],
+    kind: '3d',
+    en: 'Character generation fuses classical drawing methods into 2D SVG and 3D Three.js: Andrew Loomis cranial sphere with flattened side planes and brow/nose/chin thirds, Reilly rhythm curves, Bridgman ribcage/pelvis wedges, Proko line of action, 4 head-ratio scales (3.5–8 heads), 5 poses, and toggleable blueprint guides (inspired by draw-tools, drawing-practice, and sketchlings).',
+    idn: 'Generator karakter memadukan teknik gambar klasik ke SVG 2D dan Three.js 3D: bola kranium Loomis dengan sisi datar dan sepertiga alis/hidung/dagu, garis ritme Reilly, blok rusuk/panggul Bridgman, line of action Proko, 4 rasio tubuh (3.5–8 kepala), 5 pose dinamis, dan panduan blueprint yang bisa di-toggle.',
+  },
+  {
+    id: 'self-learning-repair',
+    topic: 'Local AI Memory, Anti-Repetition & Self-Repair',
+    tags: ['memory', 'memori', 'learn', 'belajar', 'self', 'repair', 'perbaiki', 'variation', 'variasi', 'repeat', 'sama', 'prompt', 'knowledge', 'pengetahuan', 'feedback'],
+    en: 'Karsa Local AI persists learned style weights, user-taught notes ("remember: ..."), and prompt variation counters offline. Each prompt is hashed semantically so distinct prompts pick different layouts, palettes, scenes, grooves, and seeds, while automatic self-repair fixes invalid colors, out-of-range BPM/duration, or missing layers.',
+    idn: 'AI Lokal Karsa menyimpan preferensi gaya, catatan ajaran pengguna ("ingat: ..."), dan penghitung variasi secara offline. Setiap prompt dianalisis secara semantik agar hasil selalu berbeda sesuai isi prompt, sementara self-repair otomatis memperbaiki warna tidak valid, angka di luar batas, atau layer kosong.',
+  },
+  {
+    id: 'local-mini-drama',
+    topic: 'Multi-Scene Drama Bible & Dual Prompts (LocalMiniDrama)',
+    tags: ['drama', 'minidrama', 'localminidrama', 'storyboard', 'script', 'naskah', 'skrip', 'dialogue', 'dialog', 'character', 'bible', 'framing', 'episode', 'dual'],
+    kind: 'video',
+    en: 'Video Studio integrates LocalMiniDrama-style multi-scene scripting: a persistent character bible (appearance, outfit, voice tone) injected into dual still-image and motion-video prompts per shot, complete with camera framing (wide/medium/closeup/over-shoulder/POV), dialogue lines, and JSON/TXT script export.',
+    idn: 'Video Studio mengadopsi sistem drama multi-adegan ala LocalMiniDrama: character bible konsisten (penampilan, kostum, suara) yang disuntikkan otomatis ke dual prompt gambar & video tiap shot, lengkap dengan framing kamera (wide/medium/closeup/over-shoulder/POV), dialog, serta ekspor naskah JSON/TXT.',
+  },
+  {
+    id: 'godot-ecs-pixi',
+    topic: 'Godot .tscn, Scene Hierarchy, Crafty ECS & PixiJS Atlas',
+    tags: ['godot', 'tscn', 'g3n', 'crafty', 'ecs', 'entity', 'component', 'pixi', 'pixijs', 'spritesheet', 'manifest', 'atlas', 'hierarchy', 'engine'],
+    kind: '3d',
+    en: 'Interoperability bridges cover major open-source game engines: 3D Studio exports Godot 4 .tscn scene trees (Node3D, MeshInstance3D, Camera3D, DirectionalLight3D), SVG/Sprite exports include PixiJS { frames, meta } spritesheet manifests, and GameRules ships a lightweight Crafty-inspired 2D ECS kernel.',
+    idn: 'Interoperabilitas lintas engine kini mencakup format game open-source populer: 3D Studio mengekspor scene Godot 4 (.tscn) lengkap dengan hirarki Node3D/MeshInstance3D/Camera3D/Light, ekspor sprite menyertakan manifest PixiJS { frames, meta }, dan GameRules memuat kernel ECS 2D ringan ala Crafty.',
+  },
+  {
+    id: 'localai-router',
+    topic: 'OpenAI-Compatible LocalAI Router & Skill Pipeline',
+    tags: ['localai', 'openai', 'v1', 'endpoint', 'router', 'pipeline', 'packaged', 'completions', 'speech', 'embeddings', 'health', 'score'],
+    en: 'Modeled after mudler/LocalAI and local-ai-packaged, Karsa maps every studio modality onto normalized /v1/* endpoint contracts (/v1/chat/completions, /v1/images/generations, /v1/audio/speech, /v1/embeddings) backed by an offline deterministic fallback and a 6-stage skill pipeline with live health scoring.',
+    idn: 'Mengadopsi pola mudler/LocalAI dan local-ai-packaged, Karsa memetakan setiap modalitas ke kontrak endpoint standar /v1/* (/v1/chat/completions, /v1/images/generations, /v1/audio/speech, /v1/embeddings) dengan cadangan offline deterministik serta pipeline skill 6 tahap lengkap dengan skor kesehatan AI.',
+  },
+  {
+    id: 'three-layer-stack',
+    topic: '3-Layer Procedural Stack (Asaro, Reilly, Hampton, PBR, OKLCH)',
+    tags: ['asaro', 'reilly', 'hampton', 'bridgman', 'robo', 'bean', 'ik', 'kuwahara', 'watercolor', 'stipple', 'low-poly', 'lsystem', 'wfc', 'sdf', 'oklch', 'notan', 'pbr', 'sss', 'fresnel', 'shading', 'photoreal', 'perspective'],
+    kind: 'svg',
+    en: 'Photorealistic procedural drawing stacks three layers: (1) Form construction (7 head methods: Loomis, Asaro planes, Reilly rhythm, Bridgman wedge, Hampton, Box, 68 landmarks; 7 body methods including Robo Bean and analytic 2-bone IK; 1/2/3/5-point & isometric perspective grids), (2) Physical shading (Lambert, Blinn-Phong, Fresnel, AO, SSS, bounce, Notan-5 value quantization), and (3) Procedural texture & world synthesis (fBM/Voronoi noise, Kuwahara painterly filter, watercolor, stipple, L-System flora, WFC cities, SDF raymarch sculptures, OKLCH harmonies).',
+    idn: 'Gambar prosedural fotorealistis menumpuk 3 lapis: (1) Konstruksi bentuk (7 metode kepala: Loomis, bidang Asaro, ritme Reilly, baji Bridgman, Hampton, Box, 68 landmark; 7 metode badan termasuk Robo Bean & IK 2-tulang analitik; grid perspektif 1/2/3/5 titik & isometrik), (2) Shading cahaya fisik (Lambert, Blinn-Phong, Fresnel, AO, SSS, pantulan, kuantisasi Notan-5), dan (3) Tekstur & dunia prosedural (noise fBM/Voronoi, filter Kuwahara, cat air, stipple, flora L-System, kota WFC, patung SDF, harmoni warna OKLCH).',
+  },
+  {
+    id: 'game-asset-generators',
+    topic: 'Game Asset SVG Generators (Parallax, Props, HUD, 8-Dir Atlas)',
+    tags: ['parallax', 'hud', 'props', 'item', 'minimap', 'weapon', 'potion', 'sidescroller', 'background', 'asset', 'aset', 'sheet', 'turnaround', '8-dir', '8dir', 'atlas', 'kit'],
+    kind: 'svg',
+    en: 'Built-in game asset generators produce ready-to-export vector kits directly in SVG Studio: multi-layer parallax side-scroller backgrounds (parallax-scene), item & prop icon sheets with blades, shields, potions, chests, and crystals (game-props), modular sci-fi/fantasy HUD overlays with health bars, minimap, and quest panels (game-hud), plus 8-direction character turnaround atlases and 3x3 technique study sheets.',
+    idn: 'Generator aset game bawaan menghasilkan kit vektor siap ekspor langsung di SVG Studio: latar parallax berlapis untuk side-scroller (parallax-scene), lembar ikon item & properti berisi pedang, perisai, ramuan, peti, dan kristal (game-props), kit HUD modular dengan bar HP, minimap, dan panel misi (game-hud), serta atlas karakter 8 arah dan lembar studi 3x3.',
+  },
 ];
 
 export function detectLanguage(text: string): 'en' | 'id' {
@@ -140,11 +196,13 @@ export function detectLanguage(text: string): 'en' | 'id' {
 
 export function detectTargetKind(text: string): ProjectKind {
   const p = text.toLowerCase();
-  if (/\b(game|gim|play|arcade|puzzle|platformer|main|shooter|runner)\b/.test(p)) return 'game';
-  if (/\b(3d|gltf|glb|fbx|mesh|scene|station|lighthouse|courtyard|tower|model)\b/.test(p)) return '3d';
-  if (/\b(audio|sound|suara|dolby|surround|5\.1|stereo|hrtf|music|musik|beat|loop|wav|mp3|song|lagu|tts|voice)\b/.test(p)) return 'audio';
-  if (/\b(video|clip|reel|webm|mp4|mov|animate|animasi|motion|film)\b/.test(p)) return 'video';
-  if (/\b(svg|poster|logo|graphic|gambar|image|png|webp|jpg|vector|vektor|layer|ilustrasi)\b/.test(p)) return 'svg';
+  const isSvgAsset = /\b(svg|poster|logo|graphic|gambar|image|png|webp|jpg|vector|vektor|layer|ilustrasi|loomis|portrait|potret|sketch|sketsa|draw|lukis|emblem|cityscape|pixi|sprite|ascii|parallax|hud|props|asaro|kuwahara|watercolor|stipple|lsystem|wfc|sdf)\b/.test(p);
+  if (/\b(game|gim|play|arcade|puzzle|platformer|main|shooter|runner|racer|balap|ecs|crafty)\b/.test(p) && !/\b(parallax|hud|props|sprite|pixi|sheet|atlas|asset|aset)\b/.test(p)) return 'game';
+  if (/\b(3d|gltf|glb|fbx|obj|stl|godot|tscn|g3n|mesh|scene|station|lighthouse|courtyard|tower|pavilion|joglo|rover|spire|rig|mannequin|terrain)\b/.test(p)) return '3d';
+  if (/\b(human|character|hero|warrior|knight|karakter|manusia|pahlawan|ksatria|chibi)\b/.test(p) && !/\b(draw|sketch|portrait|svg|2d|gambar|lukis|sketsa|poster|potret)\b/.test(p)) return '3d';
+  if (/\b(audio|sound|suara|dolby|surround|5\.1|stereo|hrtf|music|musik|beat|loop|wav|mp3|song|lagu|tts|voice|sfx)\b/.test(p)) return 'audio';
+  if (/\b(video|clip|reel|webm|mp4|mov|animate|animasi|motion|film|storyboard|drama|dialogue|dialog|naskah|skrip)\b/.test(p)) return 'video';
+  if (isSvgAsset) return 'svg';
   if (/\b(research|brief|study|riset|analisis|compare|banding|plan|rencana)\b/.test(p)) return 'research';
   return 'web';
 }
@@ -208,12 +266,52 @@ export function generateLocalBrainReply(
   query: string,
   history: ChatMessage[] = [],
   roleId = 'architect',
+  memory?: LocalAiMemoryState,
 ): LocalBrainReply {
   const trimmed = query.trim();
   const lang = detectLanguage(trimmed);
   const intent = detectIntent(trimmed);
   const suggestedKind = detectTargetKind(trimmed);
+
+  // Explicit user teaching command ("remember: ..." / "ingat: ..." / "learn: ..." / "pelajari: ...")
+  const teachMatch = trimmed.match(/^(?:remember|learn|ingat|pelajari)\s*[:,-]?\s+(.+)$/i);
+  if (teachMatch && teachMatch[1].trim().length > 3) {
+    const note = teachMatch[1].trim();
+    return {
+      text: lang === 'id'
+        ? `Tersimpan di memori AI lokal! Saya akan mengingat dan memakai catatan ini pada diskusi berikutnya: "${note}".`
+        : `Saved to Local AI memory! I will remember and apply this note in future replies: "${note}".`,
+      intent: 'chat',
+      suggestedKind,
+      shouldAutoCreate: false,
+      language: lang,
+      matchedTopics: ['Local AI Memory'],
+      model: 'local-brain-rag-v3',
+      taughtNote: note,
+    };
+  }
+
+  // Memory status inquiry
+  if (/\b(memory status|status ai|status memori|what do you remember|apa yang kamu ingat)\b/i.test(trimmed) && memory) {
+    const topSkill = Object.entries(memory.skillUsage).sort((a, b) => b[1] - a[1])[0];
+    return {
+      text: lang === 'id'
+        ? `Ringkasan AI Lokal: ${memory.totalGenerations} hasil dibuat, ${memory.taughtKnowledge.length} catatan memori kustom, ${memory.repairCount} perbaikan otomatis selesai. Keahlian paling sering dipakai: ${topSkill?.[0]?.toUpperCase() || 'WEB'} (${topSkill?.[1] || 0}×). Ketik "ingat: <aturan/preferensi>" untuk melatih saya.`
+        : `Local AI summary: ${memory.totalGenerations} generations, ${memory.taughtKnowledge.length} custom memory notes, ${memory.repairCount} automatic self-repairs completed. Top skill: ${topSkill?.[0]?.toUpperCase() || 'WEB'} (${topSkill?.[1] || 0}×). Type "remember: <rule/preference>" to teach me.`,
+      intent: 'chat',
+      suggestedKind,
+      shouldAutoCreate: false,
+      language: lang,
+      matchedTopics: ['Local AI Memory'],
+      model: 'local-brain-rag-v3',
+    };
+  }
+
   const matches = retrieveKnowledge(trimmed, 2);
+  const queryTokens = tokenize(trimmed, true);
+  const taughtHits = (memory?.taughtKnowledge ?? []).filter((entry) =>
+    queryTokens.some((tok) => entry.tags.includes(tok) || entry.content.toLowerCase().includes(tok)),
+  ).slice(0, 2);
 
   // Pull brief prior user context if question is short/follow-up
   const lastUserTopic = [...history]
@@ -224,14 +322,14 @@ export function generateLocalBrainReply(
   if (isGreeting) {
     return {
       text: lang === 'id'
-        ? 'Halo! Saya asisten AI lokal Karsa Studio (berjalan penuh secara offline). Anda bisa meminta saya membuat website/ZIP, gambar SVG/PNG, model 3D GLB/GLTF/FBX, audio 3D/5.1 Surround, video, game, atau menjawab pertanyaan teknis dan optimasi mobile.'
-        : 'Hi! I am Karsa Studio’s local offline AI assistant. Ask me to create websites/ZIP archives, layered SVG/images, 3D GLB/GLTF/FBX scenes, 3D/5.1 surround audio, videos, games, or get architecture and low-RAM mobile optimization guidance.',
+        ? 'Halo! Saya asisten AI lokal Karsa Studio (offline, punya memori & self-repair). Saya bisa membuat web (5 layout), gambar SVG/Loomis/cityscape, karakter 3D Loomis & 7 model lain, audio 3D/5.1 Surround, video, dan game. Ketik "ingat: ..." untuk melatih preferensi Anda.'
+        : 'Hi! I am Karsa Studio’s offline local AI assistant with memory and self-repair. Ask me to build 5-layout websites, Loomis portraits/drawings & diverse SVGs, 3D Loomis characters & 7 scenes, 3D/5.1 audio, videos, or games. Type "remember: ..." to teach me your preferences.',
       intent: 'chat',
       suggestedKind: 'web',
       shouldAutoCreate: false,
       language: lang,
       matchedTopics: [],
-      model: 'local-brain-rag-v2',
+      model: 'local-brain-rag-v3',
     };
   }
 
@@ -287,13 +385,19 @@ export function generateLocalBrainReply(
     );
   }
 
+  if (taughtHits.length > 0 && !shouldAutoCreate) {
+    for (const hit of taughtHits) {
+      lines.push(lang === 'id' ? `• [Memori Anda] ${hit.content}` : `• [Your Memory] ${hit.content}`);
+    }
+  }
+
   return {
     text: lines.join('\n\n'),
     intent,
     suggestedKind,
     shouldAutoCreate,
     language: lang,
-    matchedTopics: matches.map((m) => m.topic),
-    model: 'local-brain-rag-v2',
+    matchedTopics: [...matches.map((m) => m.topic), ...taughtHits.map((t) => t.topic)],
+    model: 'local-brain-rag-v3',
   };
 }

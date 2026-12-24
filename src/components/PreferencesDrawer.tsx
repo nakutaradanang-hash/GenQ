@@ -3,12 +3,15 @@ import type { User } from 'firebase/auth';
 import { Check, Download, LogOut, Moon, Sun, Trash2, X } from 'lucide-react';
 import {
   buildOfflineArchitectureBlueprint,
+  computeSelfHealthScore,
+  LOCAL_API_ENDPOINTS,
   LOCAL_MODEL_REGISTRY,
   type DeviceProfile,
   type PerformanceProfile,
   type QuantizedModelSpec,
   type RuntimeLimits,
 } from '../engines/localAiRuntime';
+import type { LocalAiMemoryState } from '../engines/localAiMemory';
 import type { EngineMode } from '../types/studio';
 import { downloadTextFile } from '../utils/download';
 import type { StorageEstimateSummary } from '../utils/modelPackStore';
@@ -40,6 +43,9 @@ interface PreferencesDrawerProps {
   user: User | null;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  memory?: LocalAiMemoryState;
+  onTeachNote?: (note: string) => void;
+  onResetMemory?: () => void;
   onClose: () => void;
 }
 
@@ -63,9 +69,13 @@ export function PreferencesDrawer({
   user,
   onSignIn,
   onSignOut,
+  memory,
+  onTeachNote,
+  onResetMemory,
   onClose,
 }: PreferencesDrawerProps) {
   const [section, setSection] = useState<'general' | 'offline'>('general');
+  const [noteInput, setNoteInput] = useState('');
 
   const handleExportBlueprint = () => {
     const bp = buildOfflineArchitectureBlueprint(deviceProfile, limits, cachedPackIds);
@@ -74,6 +84,11 @@ export function PreferencesDrawer({
       JSON.stringify(bp, null, 2),
       'application/json',
     );
+  };
+
+  const handleExportMemory = () => {
+    if (!memory) return;
+    downloadTextFile('karsa-local-ai-memory.json', JSON.stringify(memory, null, 2), 'application/json');
   };
 
   return (
@@ -288,6 +303,76 @@ export function PreferencesDrawer({
                   );
                 })}
               </div>
+
+              {memory && (() => {
+                const health = computeSelfHealthScore(
+                  {
+                    totalGenerations: memory.totalGenerations,
+                    repairCount: memory.repairCount,
+                    taughtCount: memory.taughtKnowledge.length,
+                    positiveRatings: Object.values(memory.paletteWeights).filter((v) => v > 0).length,
+                    negativeRatings: Object.values(memory.paletteWeights).filter((v) => v < 0).length,
+                    cachedPacks: cachedPackIds.length,
+                  },
+                  limits,
+                );
+                return (
+                <div className="space-y-2.5 rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>AI Memory &amp; Learning</span>
+                    <span className="font-normal text-neutral-500 tabular-nums">
+                      {memory.totalGenerations} gen · {memory.taughtKnowledge.length} notes
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg bg-neutral-50 px-2.5 py-1.5 text-[11px] text-neutral-600 tabular-nums dark:bg-neutral-900 dark:text-neutral-300">
+                    <span>Router: {health.summary}</span>
+                    <span className="uppercase font-semibold">{health.status}</span>
+                  </div>
+                  <div className="truncate font-mono text-[10px] text-neutral-400">
+                    {LOCAL_API_ENDPOINTS.chatCompletions} · {LOCAL_API_ENDPOINTS.imageGenerations} · {LOCAL_API_ENDPOINTS.audioSpeech}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      aria-label="Teach local AI a rule"
+                      placeholder="Teach preference (e.g. dark cyberpunk)"
+                      value={noteInput}
+                      onChange={(e) => setNoteInput(e.target.value)}
+                      className="min-h-[36px] flex-1 rounded-lg border border-neutral-200 bg-transparent px-2.5 text-xs dark:border-neutral-700"
+                    />
+                    <button
+                      type="button"
+                      disabled={!noteInput.trim()}
+                      onClick={() => {
+                        if (noteInput.trim() && onTeachNote) {
+                          onTeachNote(noteInput.trim());
+                          setNoteInput('');
+                        }
+                      }}
+                      className="min-h-[36px] rounded-lg bg-blue-700 px-3 text-xs font-medium text-white disabled:opacity-40"
+                    >
+                      Save
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportMemory}
+                      className="min-h-[34px] rounded-lg border border-neutral-200 text-[11px] font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                    >
+                      Export Memory
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResetMemory?.()}
+                      className="min-h-[34px] rounded-lg border border-neutral-200 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:border-neutral-700 dark:hover:bg-red-950/30"
+                    >
+                      Reset Memory
+                    </button>
+                  </div>
+                </div>
+                );
+              })()}
 
               <button
                 type="button"

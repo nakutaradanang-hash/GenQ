@@ -386,4 +386,95 @@ export function countActiveAttackers(entities: readonly Pick<EnemyAiEntity, 'sta
   return count;
 }
 
+export interface EcsTransform {
+  x: number;
+  y: number;
+  vx?: number;
+  vy?: number;
+  rotation?: number;
+}
 
+export interface EcsSprite {
+  key: string;
+  w: number;
+  h: number;
+  tint?: string;
+}
+
+export interface EcsCollider {
+  radius: number;
+  layer: string;
+}
+
+export interface EcsComponentMap {
+  transform: EcsTransform;
+  sprite: EcsSprite;
+  collider: EcsCollider;
+  health: { hp: number; maxHp: number };
+  tag: string;
+}
+
+export interface EcsEntity {
+  id: number;
+  components: Partial<EcsComponentMap>;
+}
+
+export interface EcsWorld {
+  nextId: number;
+  entities: Map<number, EcsEntity>;
+}
+
+/** Lightweight 2D Entity-Component System (ECS) kernel inspired by craftyjs/Crafty. */
+export function createEcsWorld(): EcsWorld {
+  return { nextId: 1, entities: new Map() };
+}
+
+export function spawnEcsEntity(
+  world: EcsWorld,
+  initial: Partial<EcsComponentMap> = {},
+): EcsEntity {
+  const id = world.nextId++;
+  const entity: EcsEntity = { id, components: { ...initial } };
+  world.entities.set(id, entity);
+  return entity;
+}
+
+export function addEcsComponent<K extends keyof EcsComponentMap>(
+  world: EcsWorld,
+  entityId: number,
+  key: K,
+  value: EcsComponentMap[K],
+): void {
+  const entity = world.entities.get(entityId);
+  if (entity) entity.components[key] = value;
+}
+
+export function removeEcsEntity(world: EcsWorld, entityId: number): boolean {
+  return world.entities.delete(entityId);
+}
+
+export function queryEcs<K extends keyof EcsComponentMap>(
+  world: EcsWorld,
+  requiredKeys: readonly K[],
+): EcsEntity[] {
+  const hits: EcsEntity[] = [];
+  for (const entity of world.entities.values()) {
+    if (requiredKeys.every((k) => entity.components[k] !== undefined)) {
+      hits.push(entity);
+    }
+  }
+  return hits;
+}
+
+export function stepEcsTransforms(world: EcsWorld, dtSec: number): number {
+  const dt = clampDt(dtSec);
+  let updated = 0;
+  for (const entity of world.entities.values()) {
+    const tr = entity.components.transform;
+    if (!tr) continue;
+    if (tr.vx) tr.x += tr.vx * dt;
+    if (tr.vy) tr.y += tr.vy * dt;
+    updated += 1;
+  }
+  return updated;
+}

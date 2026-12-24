@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Mic, MicOff, Pause, Play, Upload, Volume2 } from 'lucide-react';
-import { buildSpatialMix, type AudioChannelMode } from '../engines/wavEncoder';
-import type { AudioGenre, AudioSpec } from '../types/studio';
+import { buildSpatialMix, encodeWavMono, fillDeterministicNoise, getMusicalScaleForAudio, MUSICAL_SCALES, synthesizeRetroSfx, type AudioChannelMode } from '../engines/wavEncoder';
+import { AUDIO_WAVEFORMS, RETRO_SFX_PRESETS, type AudioGenre, type AudioSpec, type AudioWaveform, type RetroSfxPreset } from '../types/studio';
 import { downloadBlob, slugify } from '../utils/download';
 import { getSpeechRecognitionCtor, speakText } from '../utils/speech';
 
 const TRACK_LABELS = ['Kick', 'Snare', 'Hat', 'Lead'];
 const GENRES: AudioGenre[] = ['lofi', 'ambient', 'chiptune', 'synthwave', 'acoustic'];
-const SCALE = [0, 3, 5, 7, 10, 12, 15, 17];
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -34,8 +33,7 @@ function scheduleStep(
   } else if (track === 1) {
     const bufferSize = Math.floor(ctx.sampleRate * 0.12);
     const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    fillDeterministicNoise(noiseBuffer.getChannelData(0), (spec.seed ?? 42) + stepIdx * 17 + 1);
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
     const filter = ctx.createBiquadFilter();
@@ -51,8 +49,7 @@ function scheduleStep(
   } else if (track === 2) {
     const bufferSize = Math.floor(ctx.sampleRate * 0.04);
     const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-    const data = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+    fillDeterministicNoise(noiseBuffer.getChannelData(0), (spec.seed ?? 42) + stepIdx * 31 + 7);
     const src = ctx.createBufferSource();
     src.buffer = noiseBuffer;
     const filter = ctx.createBiquadFilter();
@@ -67,12 +64,13 @@ function scheduleStep(
     src.start(time);
   } else {
     const osc = ctx.createOscillator();
-    osc.type = spec.genre === 'chiptune' ? 'square' : spec.genre === 'synthwave' ? 'sawtooth' : 'triangle';
-    const note = spec.rootNote + SCALE[stepIdx % SCALE.length];
+    osc.type = spec.waveform ?? (spec.genre === 'chiptune' ? 'square' : spec.genre === 'synthwave' ? 'sawtooth' : 'triangle');
+    const scale = getMusicalScaleForAudio(spec.genre, spec.seed ?? 42, spec.scaleName).intervals;
+    const note = spec.rootNote + scale[(stepIdx + (spec.variant ?? 0)) % scale.length];
     osc.frequency.setValueAtTime(midiToFreq(note), time);
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = spec.genre === 'lofi' ? 1200 : 2800;
+    filter.frequency.value = spec.genre === 'lofi' ? 1200 : spec.genre === 'ambient' ? 1800 : 2800;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.12, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.28);
@@ -98,6 +96,8 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
   const [notice, setNotice] = useState('');
   const [channelMode, setChannelMode] = useState<AudioChannelMode>('stereo');
   const [panAngle, setPanAngle] = useState(0);
+  const [sfxSeed, setSfxSeed] = useState(42);
+  const [lastSfx, setLastSfx] = useState<RetroSfxPreset>('coin');
   const [uploadedName, setUploadedName] = useState<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const uploadedBufRef = useRef<AudioBuffer | null>(null);
@@ -125,9 +125,11 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
     }
     const ctx = audioCtxRef.current;
     void ctx.resume();
-    const stepMs = (60 / spec.bpm / 4) * 1000;
+    const baseStepMs = (60 / spec.bpm / 4) * 1000;
+    let cancelled = false;
 
     const tick = () => {
+      if (cancelled) return;
       const idx = stepRef.current % 16;
       setCurrentStep(idx);
       const s = specRef.current;
@@ -136,12 +138,15 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
         if (s.steps[t][idx]) scheduleStep(ctx, t, idx, now, s);
       }
       stepRef.current = (idx + 1) % 16;
+      const swing = Math.max(0, Math.min(0.35, s.swing ?? 0));
+      const delay = idx % 2 === 0 ? baseStepMs * (1 + swing) : baseStepMs * (1 - swing);
+      timerRef.current = window.setTimeout(tick, Math.max(30, delay));
     };
 
     tick();
-    timerRef.current = window.setInterval(tick, stepMs);
     return () => {
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      cancelled = true;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     };
   }, [playing, spec.bpm]);
 
@@ -158,7 +163,7 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
     return () => {
       recogRef.current?.stop();
       uploadedSrcRef.current?.stop();
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       void audioCtxRef.current?.close();
     };
   }, []);
@@ -237,6 +242,28 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
     if (!speakText(spec.ttsScript || spec.title)) {
       setNotice('Speech preview is not supported in this browser.');
     }
+  };
+
+  const handlePlayRetroSfx = (preset: RetroSfxPreset) => {
+    if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
+    const ctx = audioCtxRef.current;
+    void ctx.resume();
+    const { samples, sampleRate } = synthesizeRetroSfx(preset, sfxSeed);
+    const buffer = ctx.createBuffer(1, samples.length, sampleRate);
+    buffer.getChannelData(0).set(samples);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+    src.start();
+    setLastSfx(preset);
+    setNotice(`Played ${preset} SFX (seed ${sfxSeed}).`);
+  };
+
+  const handleDownloadRetroSfx = () => {
+    const { samples, sampleRate } = synthesizeRetroSfx(lastSfx, sfxSeed);
+    const wav = encodeWavMono(samples, sampleRate);
+    downloadBlob(`${slugify(lastSfx)}-sfx-${sfxSeed}.wav`, new Blob([wav as BlobPart], { type: 'audio/wav' }));
+    setNotice(`Exported ${lastSfx} WAV (seed ${sfxSeed}).`);
   };
 
   const handleMicToggle = () => {
@@ -335,6 +362,38 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
               className="studio-slider w-20"
             />
             <span className="w-8 text-right font-mono text-xs tabular-nums">{spec.bpm}</span>
+          </label>
+          <select
+            aria-label="Musical scale"
+            value={spec.scaleName ?? getMusicalScaleForAudio(spec.genre, spec.seed ?? 42).name}
+            onChange={(e) => onChange({ ...spec, scaleName: e.target.value })}
+            className="min-h-[42px] rounded-lg border border-neutral-200 bg-white px-2.5 text-sm capitalize dark:border-neutral-700 dark:bg-[#161B20]"
+          >
+            {Object.keys(MUSICAL_SCALES).map((sc) => (
+              <option key={sc} value={sc}>{sc.replace(/-/g, ' ')}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Lead waveform"
+            value={spec.waveform ?? (spec.genre === 'chiptune' ? 'square' : spec.genre === 'synthwave' ? 'sawtooth' : 'triangle')}
+            onChange={(e) => onChange({ ...spec, waveform: e.target.value as AudioWaveform })}
+            className="min-h-[42px] rounded-lg border border-neutral-200 bg-white px-2.5 text-sm capitalize dark:border-neutral-700 dark:bg-[#161B20]"
+          >
+            {AUDIO_WAVEFORMS.map((wf) => (
+              <option key={wf} value={wf}>{wf}</option>
+            ))}
+          </select>
+          <label className="flex items-center gap-2 rounded-lg border border-neutral-200 px-3 min-h-[42px] text-sm dark:border-neutral-700">
+            <span className="text-xs text-neutral-500">Swing</span>
+            <input
+              type="range"
+              min={0}
+              max={35}
+              value={Math.round((spec.swing ?? 0) * 100)}
+              onChange={(e) => onChange({ ...spec, swing: Number(e.target.value) / 100 })}
+              className="studio-slider w-16"
+            />
+            <span className="w-8 text-right font-mono text-xs tabular-nums">{Math.round((spec.swing ?? 0) * 100)}%</span>
           </label>
         </div>
 
@@ -485,6 +544,44 @@ export function AudioStudio({ spec, onChange, online }: AudioStudioProps) {
             onChange={(e) => setTranscript(e.target.value)}
             className="w-full rounded-lg border border-neutral-200 bg-transparent p-2.5 text-sm dark:border-neutral-700"
           />
+        </div>
+      </div>
+
+      <div className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#161B20]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">Retro Game SFX</h3>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSfxSeed((s) => ((s * 1664525 + 1013904223) >>> 0) % 9999)}
+              className="min-h-[34px] rounded-lg border border-neutral-200 px-2.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              Seed #{sfxSeed}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadRetroSfx}
+              className="min-h-[34px] rounded-lg border border-neutral-200 px-2.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800 flex items-center gap-1"
+            >
+              <Download className="h-3.5 w-3.5" /> {lastSfx}.wav
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+          {RETRO_SFX_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => handlePlayRetroSfx(preset)}
+              className={`min-h-[38px] rounded-lg text-xs font-medium capitalize transition-colors ${
+                lastSfx === preset
+                  ? 'bg-blue-700 text-white dark:bg-blue-600'
+                  : 'border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800'
+              }`}
+            >
+              {preset}
+            </button>
+          ))}
         </div>
       </div>
 

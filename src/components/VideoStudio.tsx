@@ -19,18 +19,24 @@ import type {
   VideoCameraMotion,
   VideoCaptionPosition,
   VideoShot,
+  VideoShotFraming,
   VideoSpec,
 } from '../types/studio';
+import { VIDEO_SHOT_FRAMINGS } from '../types/studio';
 import { downloadBlob, downloadTextFile, slugify } from '../utils/download';
 import { speakText } from '../utils/speech';
 import {
+  buildDialogueScriptText,
   buildEdlTimelineText,
   buildSrtSubtitles,
   buildVttSubtitles,
+  compileShotPrompts,
   computeCameraTransform,
   detectVideoExportCapabilities,
   duplicateShot,
+  exportDramaScriptJson,
   formatTimecodeShort,
+  generateDramaScriptAndBible,
   generateVideoShots,
   getTimelineDuration,
   inspectVideoBinaryHeader,
@@ -555,7 +561,40 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
   };
 
   const updateShot = (idx: number, patch: Partial<VideoShot>) => {
-    commitShots(shots.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+    const chars = spec.characters ?? [];
+    commitShots(shots.map((s, i) => {
+      if (i !== idx) return s;
+      const merged = { ...s, ...patch };
+      if (chars.length > 0 && ('framing' in patch || 'cameraMotion' in patch || 'speaker' in patch || 'dialogue' in patch || 'visualNote' in patch)) {
+        return { ...merged, ...compileShotPrompts(merged, chars, spec.stylePreset) };
+      }
+      return merged;
+    }));
+  };
+
+  const handleGenerateDrama = () => {
+    const nextSeed = (spec.seed ?? 1337) + 17;
+    const keywords = spec.title.split(/\s+/).filter((w) => w.length > 2).slice(0, 4);
+    const drama = generateDramaScriptAndBible(
+      `${spec.title} ${spec.subtitle}`,
+      spec.title,
+      keywords,
+      Math.max(10, spec.durationSec),
+      nextSeed,
+      spec.stylePreset ?? 'moody_drama',
+    );
+    onChange({
+      ...spec,
+      seed: nextSeed,
+      characters: drama.characters,
+      shots: drama.shots,
+      durationSec: Math.round(getTimelineDuration(drama.shots)),
+      episodeNumber: spec.episodeNumber ?? 1,
+      scriptSummary: drama.scriptSummary,
+    });
+    setStoryboardOpen(true);
+    setSelectedShotIdx(0);
+    setStatus(`Generated ${drama.shots.length}-shot drama bible (${drama.characters.map((c) => c.name).join(' & ')}).`);
   };
 
   const addShot = () => {
@@ -590,8 +629,8 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-      <div className="flex flex-col gap-3">
+    <div className="grid min-w-0 gap-6 lg:grid-cols-[1fr_320px]">
+      <div className="flex min-w-0 flex-col gap-3">
         {/* Clean Primary Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -676,6 +715,36 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
                 >
                   <span>Timeline (.EDL)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    downloadTextFile(
+                      `${slugify(spec.title)}-script.txt`,
+                      buildDialogueScriptText(spec.title, spec.characters ?? [], shots, spec.episodeNumber ?? 1),
+                      'text/plain;charset=utf-8',
+                    );
+                    setStatus('Exported drama script (.TXT).');
+                  }}
+                  className="flex min-h-[38px] w-full items-center justify-between rounded-lg px-3 text-left text-xs font-medium hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <span>Script (.TXT)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    downloadTextFile(
+                      `${slugify(spec.title)}-drama.json`,
+                      exportDramaScriptJson({ ...spec, shots }),
+                      'application/json',
+                    );
+                    setStatus('Exported drama bundle (.JSON).');
+                  }}
+                  className="flex min-h-[38px] w-full items-center justify-between rounded-lg px-3 text-left text-xs font-medium hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <span>Drama (.JSON)</span>
+                </button>
               </div>
             )}
           </div>
@@ -692,7 +761,7 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
         </div>
 
         {/* Compact NLE Timeline Scrubber + Shot Track */}
-        <div className="space-y-2 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-[#161B20]">
+        <div className="min-w-0 space-y-2 overflow-hidden rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-[#161B20]">
           <div className="flex items-center justify-between gap-2 text-xs text-neutral-500">
             <span ref={timeReadoutRef} className="font-mono tabular-nums">
               00:00.0 / {formatTimecodeShort(totalDuration)}
@@ -782,7 +851,7 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
                   type="button"
                   onClick={() => jumpToShot(idx)}
                   style={{ flexGrow: weight, flexBasis: 0 }}
-                  className={`min-h-[36px] min-w-[64px] truncate rounded-lg border px-2 text-left text-[11px] font-medium transition-colors ${
+                  className={`min-h-[36px] min-w-[64px] shrink-0 truncate rounded-lg border px-2 text-left text-[11px] font-medium transition-colors ${
                     active
                       ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
                       : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300'
@@ -803,7 +872,7 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
       </div>
 
       {/* Right / Bottom Inspector */}
-      <aside className="space-y-4 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#161B20]">
+      <aside className="min-w-0 space-y-4 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#161B20]">
         <h2 className="text-sm font-semibold">Clip Settings</h2>
         <label className="block">
           <span className="text-xs text-neutral-500">Title</span>
@@ -1017,7 +1086,28 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
                     }}
                   />
                 </label>
+                <button
+                  type="button"
+                  onClick={handleGenerateDrama}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-blue-700 px-2.5 text-xs font-medium text-white hover:bg-blue-800"
+                >
+                  Auto Drama
+                </button>
               </div>
+
+              {spec.characters && spec.characters.length > 0 && (
+                <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-neutral-50 p-2 text-[11px] dark:border-neutral-700 dark:bg-neutral-900/60">
+                  <div className="font-semibold text-neutral-700 dark:text-neutral-200">
+                    Character Bible (Ep {spec.episodeNumber ?? 1})
+                  </div>
+                  {spec.characters.map((ch) => (
+                    <div key={ch.id} className="text-neutral-600 dark:text-neutral-400">
+                      <span className="font-semibold text-neutral-900 dark:text-neutral-100">{ch.name}:</span>{' '}
+                      {ch.outfit} · {ch.voiceTone}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="space-y-2">
                 {shots.map((shot, idx) => (
@@ -1029,11 +1119,11 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
                         : 'border-neutral-200/80 dark:border-neutral-700'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[11px] text-neutral-500">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-neutral-500">
                       <button type="button" onClick={() => jumpToShot(idx)} className="font-semibold hover:underline">
                         Shot {idx + 1}
                       </button>
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <input
                           type="number"
                           min={0.5}
@@ -1045,6 +1135,16 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
                           className="w-11 rounded border border-neutral-200 bg-transparent px-1 py-0.5 text-center dark:border-neutral-700"
                         />
                         <span>s</span>
+                        <select
+                          aria-label={`Shot ${idx + 1} framing`}
+                          value={shot.framing ?? 'medium'}
+                          onChange={(e) => updateShot(idx, { framing: e.target.value as VideoShotFraming })}
+                          className="rounded border border-neutral-200 bg-transparent px-1 py-0.5 capitalize dark:border-neutral-700"
+                        >
+                          {VIDEO_SHOT_FRAMINGS.map((fr) => (
+                            <option key={fr} value={fr}>{fr.replace('-', ' ')}</option>
+                          ))}
+                        </select>
                         <select
                           aria-label={`Shot ${idx + 1} transition`}
                           value={shot.transition}
@@ -1086,6 +1186,25 @@ export function VideoStudio({ spec, onChange, limits }: VideoStudioProps) {
                       onChange={(e) => updateShot(idx, { caption: e.target.value })}
                       className="w-full rounded border border-neutral-200 bg-transparent px-2 py-1 text-xs dark:border-neutral-700"
                     />
+                    <input
+                      type="text"
+                      aria-label={`Shot ${idx + 1} dialogue`}
+                      placeholder="Dialogue line (optional)"
+                      value={shot.dialogue ?? ''}
+                      onChange={(e) => updateShot(idx, { dialogue: e.target.value })}
+                      className="w-full rounded border border-neutral-200 bg-transparent px-2 py-1 text-[11px] text-neutral-700 dark:border-neutral-700 dark:text-neutral-200"
+                    />
+                    {(shot.imagePrompt || shot.videoPrompt) && (
+                      <details className="text-[11px] text-neutral-500">
+                        <summary className="cursor-pointer select-none font-medium text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100">
+                          Dual Prompts (Image &amp; Video)
+                        </summary>
+                        <div className="mt-1 space-y-1 rounded bg-neutral-100/80 p-1.5 font-mono text-[10px] leading-snug text-neutral-700 dark:bg-neutral-900 dark:text-neutral-300">
+                          {shot.imagePrompt && <div><span className="font-bold">IMG:</span> {shot.imagePrompt}</div>}
+                          {shot.videoPrompt && <div><span className="font-bold">VID:</span> {shot.videoPrompt}</div>}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 ))}
               </div>

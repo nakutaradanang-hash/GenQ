@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Mic, MicOff, Send, Volume2 } from 'lucide-react';
 import { generateLocalBrainReply } from '../engines/localAiBrain';
+import type { LocalAiMemoryState } from '../engines/localAiMemory';
 import type { ChatMessage, EngineMode, ProjectKind } from '../types/studio';
 import { getSpeechRecognitionCtor, speakText } from '../utils/speech';
 
@@ -13,10 +14,12 @@ const ROLES = [
 interface ChatViewProps {
   engine: EngineMode;
   online: boolean;
+  memory?: LocalAiMemoryState;
+  onTeachNote?: (note: string) => void;
   onGenerateFromChat: (prompt: string, kind: ProjectKind) => void;
 }
 
-export function ChatView({ engine, online, onGenerateFromChat }: ChatViewProps) {
+export function ChatView({ engine, online, memory, onTeachNote, onGenerateFromChat }: ChatViewProps) {
   const [roleId, setRoleId] = useState(ROLES[0].id);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -90,7 +93,10 @@ export function ChatView({ engine, online, onGenerateFromChat }: ChatViewProps) 
           { id: `a_${Date.now()}`, role: 'assistant', text: data.error || 'Cloud unavailable. Using local assistant reply.', timestamp: Date.now() },
         ]);
       } else {
-        const localReply = generateLocalBrainReply(trimmed, nextHistory, roleId);
+        const localReply = generateLocalBrainReply(trimmed, nextHistory, roleId, memory);
+        if (localReply.taughtNote && onTeachNote) {
+          onTeachNote(localReply.taughtNote);
+        }
         setMessages((prev) => [
           ...prev,
           {

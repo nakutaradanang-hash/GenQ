@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import type {
-  Scene3DLightingRig,
-  Scene3DMaterialFinish,
-  Scene3DPreset,
-  Scene3DSpec,
+import {
+  DIRECTION_8_META,
+  type CameraPerspective,
+  type Direction8,
+  type Scene3DLightingRig,
+  type Scene3DMaterialFinish,
+  type Scene3DPreset,
+  type Scene3DSpec,
 } from '../types/studio';
 import { createDeterministicStream, fnv1a32 } from './gameRules';
 
@@ -123,10 +126,40 @@ export function resolveMaterialFinish(id?: Scene3DMaterialFinish): Scene3DFinish
   return SCENE_3D_FINISHES.find((f) => f.id === id) ?? SCENE_3D_FINISHES[0];
 }
 
+export function resolve8DirCameraPosition(
+  direction: Direction8 = 'S',
+  perspective: CameraPerspective = 'eye-level',
+  distance = 9.2,
+  targetY = 2.1,
+): { x: number; y: number; z: number } {
+  const yaw = DIRECTION_8_META[direction].yawRad;
+  let elevRad = 0.24; // eye-level slight downward framing
+  switch (perspective) {
+    case 'high-angle': elevRad = 0.68; break;
+    case 'low-angle': elevRad = -0.06; break;
+    case 'isometric': elevRad = 0.62; break;
+    case 'top-down': elevRad = 1.32; break;
+    case 'eye-level':
+    default: elevRad = 0.24; break;
+  }
+  const horiz = distance * Math.cos(elevRad);
+  return {
+    x: Math.sin(yaw) * horiz,
+    y: Math.max(0.75, targetY + Math.sin(elevRad) * distance),
+    z: Math.cos(yaw) * horiz,
+  };
+}
+
 export function inferScene3DPreset(prompt: string): Scene3DPreset {
   const p = prompt.toLowerCase();
+  if (/\b(terrain|mountain|island|valley|canyon|volcano|landscape|biome|heightmap|diorama|gunung|pulau|lembah|bukit|medan|alam)\b/.test(p)) {
+    return 'terrain';
+  }
+  if (/\b(human|person|character|hero|warrior|knight|girl|boy|man|woman|avatar|mannequin|loomis|anatomy|portrait|karakter|manusia|orang|pahlawan|ksatria|cewek|cowok|anatomi|figure|chibi|mage|ranger)\b/.test(p)) {
+    return 'humanoid';
+  }
   if (/space|orbit|station|satelit|planet|angkasa/.test(p)) return 'station';
-  if (/light|coast|sea|ocean|island|mercusuar|laut/.test(p)) return 'lighthouse';
+  if (/light|coast|sea|ocean|mercusuar|laut/.test(p)) return 'lighthouse';
   if (/garden|court|house|tree|park|taman|rumah|villa/.test(p)) return 'courtyard';
   if (/temple|pavilion|joglo|candi|pendopo|shrine|gazebo|pagoda|architecture|arsitektur/.test(p)) return 'pavilion';
   if (/car|rover|vehicle|truck|buggy|tank|robot|mobil|kendaraan|mecha/.test(p)) return 'rover';
@@ -159,6 +192,22 @@ function tileHash2D(ix: number, iz: number, period: number, seed: number): numbe
   let h = (seed ^ Math.imul(wx, 374761393) ^ Math.imul(wz, 668265263)) >>> 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
   return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function sampleTileNoise(x: number, z: number, period: number, seed: number): number {
+  const x0 = Math.floor(x);
+  const z0 = Math.floor(z);
+  const tx = x - x0;
+  const tz = z - z0;
+  const ux = tx * tx * (3 - 2 * tx);
+  const uz = tz * tz * (3 - 2 * tz);
+  const n00 = tileHash2D(x0, z0, period, seed);
+  const n10 = tileHash2D(x0 + 1, z0, period, seed);
+  const n01 = tileHash2D(x0, z0 + 1, period, seed);
+  const n11 = tileHash2D(x0 + 1, z0 + 1, period, seed);
+  const nx0 = n00 + (n10 - n00) * ux;
+  const nx1 = n01 + (n11 - n01) * ux;
+  return nx0 + (nx1 - nx0) * uz;
 }
 
 /**
@@ -263,7 +312,7 @@ export function buildProcedural3DGroup(
   const finish = resolveMaterialFinish(spec.materialFinish);
   const wire = Boolean(spec.wireframe);
   const seg = lowPolyBudget ? 14 : 24;
-  const rng = createDeterministicStream(fnv1a32(`${spec.preset}:${spec.title}`));
+  const rng = createDeterministicStream(spec.seed ?? fnv1a32(`${spec.preset}:${spec.title}`));
 
   const makeMat = (
     color: string,
@@ -528,13 +577,358 @@ export function buildProcedural3DGroup(
     const halo = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.08, 10, seg * 2), primaryMat);
     halo.rotation.x = Math.PI / 3;
     track(halo, 4.72, 1.78);
+  } else if (spec.preset === 'humanoid') {
+    const cfg = spec.human ?? {
+      proportion: 'heroic',
+      pose: 'contrapposto',
+      build: 'athletic',
+      hairStyle: 'short',
+      outfitStyle: 'techwear',
+      skinColor: '#D29B74',
+      hairColor: '#1E293B',
+      showLoomisGuides: true,
+    };
+    const skinMat = makeMat(cfg.skinColor, 0.62, 0.04, { useRelief: false });
+    const hairMat = makeMat(cfg.hairColor, 0.72, 0.08);
+    const guideMat = new THREE.MeshBasicMaterial({ color: '#0284C7', wireframe: true, transparent: true, opacity: 0.55 });
+    const lineMat = new THREE.LineBasicMaterial({ color: '#0EA5E9', transparent: true, opacity: 0.85 });
+    materials.push(skinMat, hairMat, guideMat, lineMat);
+
+    // Pedestal disc
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.85, 0.22, seg), stoneMat);
+    track(base, 0.11, 0);
+
+    // Proportion metrics (Loomis head-unit ratios)
+    const headR = cfg.proportion === 'chibi' ? 0.52 : cfg.proportion === 'stylized' ? 0.34 : cfg.proportion === 'realistic' ? 0.29 : 0.27;
+    const bodyScale = cfg.proportion === 'chibi' ? 0.58 : cfg.proportion === 'stylized' ? 0.84 : 1.0;
+    const widthMul = cfg.build === 'broad' ? 1.18 : cfg.build === 'slender' ? 0.86 : 1.0;
+
+    // Pose joint angles (in radians). For a downward arm (-Y), negative Z swings left (-X) and positive Z swings right (+X).
+    const poseMap = {
+      'a-pose': { hipZ: 0, torsoZ: 0, headY: 0, shLX: 0, shLZ: -0.32, shRX: 0, shRZ: 0.32, elLX: -0.1, elRX: -0.1, legLX: 0, legRX: 0, kneeL: 0, kneeR: 0 },
+      contrapposto: { hipZ: 0.09, torsoZ: -0.11, headY: 0.2, shLX: 0.08, shLZ: -0.18, shRX: -0.16, shRZ: 0.22, elLX: -0.28, elRX: -0.58, legLX: -0.05, legRX: 0.14, kneeL: 0.04, kneeR: 0.22 },
+      heroic: { hipZ: 0, torsoZ: 0, headY: -0.16, shLX: -0.18, shLZ: -0.36, shRX: -0.18, shRZ: 0.36, elLX: -0.55, elRX: -0.55, legLX: 0, legRX: 0, kneeL: 0, kneeR: 0 },
+      run: { hipZ: 0.05, torsoZ: 0.06, headY: 0, shLX: -0.75, shLZ: -0.18, shRX: 0.65, shRZ: 0.18, elLX: -1.1, elRX: -0.95, legLX: 0.58, legRX: -0.62, kneeL: 0.65, kneeR: 0.35 },
+      guard: { hipZ: -0.06, torsoZ: 0.08, headY: 0.22, shLX: -0.85, shLZ: -0.22, shRX: -0.65, shRZ: 0.26, elLX: -1.15, elRX: -1.25, legLX: -0.28, legRX: 0.28, kneeL: 0.28, kneeR: 0.28 },
+    } as const;
+    const pose = poseMap[cfg.pose];
+
+    const pelvisY = 0.22 + 1.88 * bodyScale;
+    const pelvisGroup = new THREE.Group();
+    pelvisGroup.rotation.z = pose.hipZ;
+    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.32 * widthMul, 0.36 * widthMul, 0.34 * bodyScale, 14), cfg.outfitStyle === 'robe' ? primaryMat : trimMat);
+    pelvis.scale.z = 0.72;
+    pelvisGroup.add(pelvis);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.33 * widthMul, 0.33 * widthMul, 0.08 * bodyScale, 14), accentMat);
+    belt.position.y = 0.14 * bodyScale;
+    belt.scale.z = 0.74;
+    pelvisGroup.add(belt);
+
+    if (cfg.outfitStyle === 'robe' || cfg.outfitStyle === 'tunic') {
+      const skirtH = cfg.outfitStyle === 'robe' ? 1.48 * bodyScale : 0.62 * bodyScale;
+      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.36 * widthMul, cfg.outfitStyle === 'robe' ? 0.68 : 0.5, skirtH, seg), primaryMat);
+      skirt.position.y = -skirtH * 0.42;
+      pelvisGroup.add(skirt);
+    }
+
+    // Bridgman ribcage wedge + waist + outfit armor/techwear accents
+    const spinePivot = new THREE.Group();
+    spinePivot.position.y = 0.18 * bodyScale;
+    spinePivot.rotation.z = pose.torsoZ;
+    if (cfg.pose === 'run') spinePivot.rotation.x = 0.22;
+    pelvisGroup.add(spinePivot);
+
+    const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * widthMul, 0.25 * widthMul, 0.32 * bodyScale, 12), trimMat);
+    waist.position.y = 0.14 * bodyScale;
+    spinePivot.add(waist);
+
+    const ribcage = new THREE.Mesh(new THREE.CylinderGeometry(0.42 * widthMul, 0.28 * widthMul, 0.8 * bodyScale, 16), primaryMat);
+    ribcage.position.y = 0.62 * bodyScale;
+    ribcage.scale.z = 0.68;
+    const traps = new THREE.Mesh(new THREE.CylinderGeometry(0.18 * widthMul, 0.4 * widthMul, 0.18 * bodyScale, 14), primaryMat);
+    traps.position.y = 1.0 * bodyScale;
+    traps.scale.z = 0.66;
+    spinePivot.add(ribcage, traps);
+
+    if (cfg.outfitStyle === 'armor') {
+      const chest = new THREE.Mesh(new THREE.BoxGeometry(0.84 * widthMul, 0.56 * bodyScale, 0.52), accentMat);
+      chest.position.set(0, 0.66 * bodyScale, 0.04);
+      spinePivot.add(chest);
+      for (const side of [-1, 1]) {
+        const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.6), accentMat);
+        pauldron.position.set(side * 0.54 * widthMul, 0.94 * bodyScale, 0);
+        pauldron.rotation.z = -side * 0.35;
+        spinePivot.add(pauldron);
+      }
+    } else if (cfg.outfitStyle === 'techwear') {
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.56 * bodyScale, 0.24), trimMat);
+      pack.position.set(0, 0.66 * bodyScale, -0.32);
+      const glow = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.05), accentMat);
+      glow.position.set(0, 0.78 * bodyScale, -0.44);
+      spinePivot.add(pack, glow);
+    }
+
+    // Neck & Andrew Loomis Head Construction
+    const headPivot = new THREE.Group();
+    headPivot.position.y = 1.05 * bodyScale;
+    headPivot.rotation.y = pose.headY;
+    spinePivot.add(headPivot);
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(headR * 0.34, headR * 0.4, headR * 0.85, 12), skinMat);
+    neck.position.y = headR * 0.26;
+    headPivot.add(neck);
+
+    const headY = headR * 1.38;
+    // Cranial sphere (squashed slightly on X for Loomis side-planes)
+    const cranium = new THREE.Mesh(new THREE.SphereGeometry(headR, Math.max(16, seg), Math.max(14, Math.floor(seg * 0.8))), skinMat);
+    cranium.position.y = headY;
+    cranium.scale.set(0.86, 1.02, 0.96);
+    headPivot.add(cranium);
+
+    // Flattened Loomis side-planes + ears
+    const earGeo = new THREE.CylinderGeometry(headR * 0.16, headR * 0.14, headR * 0.08, 10);
+    earGeo.rotateZ(Math.PI / 2);
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(earGeo, skinMat);
+      ear.position.set(side * headR * 0.88, headY - headR * 0.1, -headR * 0.08);
+      headPivot.add(ear);
+    }
+
+    // Tapered jaw wedge (chin landmark)
+    const jaw = new THREE.Mesh(new THREE.CylinderGeometry(headR * 0.68, headR * 0.26, headR * 0.88, 8), skinMat);
+    jaw.position.set(0, headY - headR * 0.56, headR * 0.14);
+    jaw.scale.set(1.0, 1.0, 0.78);
+    headPivot.add(jaw);
+
+    // Nose wedge & eyes
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(headR * 0.13, headR * 0.36, 4), skinMat);
+    nose.position.set(0, headY - headR * 0.16, headR * 0.96);
+    nose.rotation.x = Math.PI * 0.32;
+    headPivot.add(nose);
+
+    const eyeMat = makeMat('#0F172A', 0.2, 0.1);
+    materials.push(eyeMat);
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(headR * 0.09, 10, 8), eyeMat);
+      eye.position.set(side * headR * 0.31, headY + headR * 0.04, headR * 0.82);
+      headPivot.add(eye);
+    }
+
+    // Hairstyles
+    if (cfg.hairStyle !== 'bald') {
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(headR * 1.06, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        hairMat,
+      );
+      cap.position.set(0, headY + headR * 0.06, -headR * 0.06);
+      cap.scale.set(0.89, 1.02, 0.98);
+      headPivot.add(cap);
+
+      if (cfg.hairStyle === 'bun') {
+        const bun = new THREE.Mesh(new THREE.SphereGeometry(headR * 0.42, 12, 10), hairMat);
+        bun.position.set(0, headY + headR * 0.55, -headR * 0.85);
+        headPivot.add(bun);
+      } else if (cfg.hairStyle === 'ponytail') {
+        const tail = new THREE.Mesh(new THREE.ConeGeometry(headR * 0.34, headR * 1.45, 10), hairMat);
+        tail.position.set(0, headY - headR * 0.35, -headR * 0.98);
+        tail.rotation.x = Math.PI + 0.35;
+        headPivot.add(tail);
+      } else if (cfg.hairStyle === 'long' || cfg.hairStyle === 'bob') {
+        const dropH = cfg.hairStyle === 'long' ? headR * 1.95 : headR * 1.15;
+        const back = new THREE.Mesh(new THREE.CylinderGeometry(headR * 0.9, headR * 0.96, dropH, 12), hairMat);
+        back.position.set(0, headY - dropH * 0.35, -headR * 0.24);
+        headPivot.add(back);
+      } else if (cfg.hairStyle === 'spiky') {
+        for (let i = 0; i < 6; i++) {
+          const spike = new THREE.Mesh(new THREE.ConeGeometry(headR * 0.24, headR * 0.72, 6), hairMat);
+          const a = (i / 6) * Math.PI * 2;
+          spike.position.set(Math.cos(a) * headR * 0.55, headY + headR * 0.82, Math.sin(a) * headR * 0.45 - headR * 0.1);
+          spike.rotation.z = -Math.cos(a) * 0.55;
+          spike.rotation.x = Math.sin(a) * 0.4;
+          headPivot.add(spike);
+        }
+      }
+    }
+
+    // Optional Loomis Construction Guide Overlay (inspired by Plonq/draw-tools & koizuka/drawing-practice)
+    if (cfg.showLoomisGuides) {
+      const browRing = new THREE.Mesh(new THREE.TorusGeometry(headR * 1.04, 0.008, 6, 36), new THREE.MeshBasicMaterial({ color: '#0EA5E9' }));
+      browRing.position.y = headY + headR * 0.02;
+      browRing.rotation.x = Math.PI / 2;
+      headPivot.add(browRing);
+
+      const centerRing = new THREE.Mesh(new THREE.TorusGeometry(headR * 1.04, 0.008, 6, 36), new THREE.MeshBasicMaterial({ color: '#38BDF8' }));
+      centerRing.position.y = headY;
+      centerRing.rotation.y = Math.PI / 2;
+      headPivot.add(centerRing);
+
+      const sideGuideMat = new THREE.MeshBasicMaterial({ color: '#0284C7' });
+      for (const side of [-1, 1]) {
+        const sideCircle = new THREE.Mesh(new THREE.TorusGeometry(headR * 0.66, 0.007, 6, 28), sideGuideMat);
+        sideCircle.position.set(side * headR * 0.86, headY, -headR * 0.06);
+        sideCircle.rotation.y = Math.PI / 2;
+        headPivot.add(sideCircle);
+      }
+      materials.push(browRing.material, centerRing.material, sideGuideMat);
+    }
+
+    // Helper for articulated arms (tightly seated shoulder deltoids)
+    const buildArm = (side: -1 | 1, shX: number, shZ: number, elX: number) => {
+      const shPivot = new THREE.Group();
+      shPivot.position.set(side * 0.42 * widthMul, 0.9 * bodyScale, 0);
+      shPivot.rotation.set(shX, 0, shZ);
+      const deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.145 * widthMul, 12, 10), primaryMat);
+      const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * widthMul, 0.095 * widthMul, 0.72 * bodyScale, 10), primaryMat);
+      upperArm.position.y = -0.36 * bodyScale;
+      const elPivot = new THREE.Group();
+      elPivot.position.y = -0.72 * bodyScale;
+      elPivot.rotation.x = elX;
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.092 * widthMul, 0.072 * widthMul, 0.68 * bodyScale, 10), skinMat);
+      forearm.position.y = -0.34 * bodyScale;
+      const hand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.09), skinMat);
+      hand.position.y = -0.74 * bodyScale;
+      elPivot.add(forearm, hand);
+      shPivot.add(deltoid, upperArm, elPivot);
+      spinePivot.add(shPivot);
+    };
+    buildArm(-1, pose.shLX, pose.shLZ, pose.elLX);
+    buildArm(1, pose.shRX, pose.shRZ, pose.elRX);
+
+    // Helper for articulated legs
+    const buildLeg = (side: -1 | 1, hipX: number, kneeX: number) => {
+      const hipPivot = new THREE.Group();
+      hipPivot.position.set(side * 0.21 * widthMul, -0.14 * bodyScale, 0);
+      hipPivot.rotation.x = hipX;
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.145 * widthMul, 0.118 * widthMul, 0.86 * bodyScale, 10), trimMat);
+      thigh.position.y = -0.43 * bodyScale;
+      const kneePivot = new THREE.Group();
+      kneePivot.position.y = -0.86 * bodyScale;
+      kneePivot.rotation.x = kneeX;
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.112 * widthMul, 0.088 * widthMul, 0.84 * bodyScale, 10), trimMat);
+      shin.position.y = -0.42 * bodyScale;
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.14, 0.42), primaryMat);
+      foot.position.set(0, -0.86 * bodyScale, 0.12);
+      kneePivot.add(shin, foot);
+      hipPivot.add(thigh, kneePivot);
+      pelvisGroup.add(hipPivot);
+    };
+    buildLeg(-1, pose.legLX, pose.kneeL);
+    buildLeg(1, pose.legRX, pose.kneeR);
+
+    track(pelvisGroup, pelvisY, 0.35);
+    // Vertical plumb line in Loomis guide mode
+    if (cfg.showLoomisGuides) {
+      const plumbGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.22, -0.58),
+        new THREE.Vector3(0, pelvisY + 2.02 * bodyScale, -0.58),
+      ]);
+      const plumb = new THREE.Line(plumbGeo, lineMat);
+      root.add(plumb);
+    }
+  } else if (spec.preset === 'terrain') {
+    // ZyFou/ProceduralTerrains-inspired multi-octave fBM + ridged peak diorama with biome vertex colors
+    const gridSegs = lowPolyBudget ? 28 : 44;
+    const size = 6.2;
+    const waterLevel = 0.42;
+    const seedInt = Math.floor(rng.next() * 9999);
+    const sampleH = (nx: number, nz: number): number => {
+      const d = Math.hypot(nx, nz);
+      const mask = Math.max(0, 1 - Math.pow(d * 1.18, 2.2));
+      const fbm =
+        sampleTileNoise(nx * 2.2 + 2, nz * 2.2 + 2, 16, seedInt) * 0.52 +
+        sampleTileNoise(nx * 4.4 + 5, nz * 4.4 + 5, 16, seedInt + 17) * 0.28 +
+        sampleTileNoise(nx * 8.8 + 9, nz * 8.8 + 9, 16, seedInt + 41) * 0.14;
+      const ridge = 1 - Math.abs(fbm * 2 - 1);
+      return (fbm * 1.65 + ridge * ridge * 1.45) * mask;
+    };
+
+    const geo = new THREE.PlaneGeometry(size, size, gridSegs, gridSegs);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const col = new THREE.Color();
+    const treePositions: THREE.Vector3[] = [];
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const hVal = sampleH(x / (size * 0.5), z / (size * 0.5));
+      pos.setY(i, Math.max(0.08, hVal));
+      if (hVal < 0.24) col.set('#1E4E79');       // deep water
+      else if (hVal < 0.42) col.set('#38BDF8');  // shallow coast
+      else if (hVal < 0.56) col.set('#E6C993');  // beach sand
+      else if (hVal < 1.05) col.set('#4D7C44');  // lush grass
+      else if (hVal < 1.48) col.set('#355E3B');  // highland forest
+      else if (hVal < 1.98) col.set('#64748B');  // alpine rock
+      else col.set('#F8FAFC');                   // snow cap
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+
+      if (hVal > 0.62 && hVal < 1.32 && Math.hypot(x, z) < size * 0.42 && treePositions.length < (lowPolyBudget ? 18 : 34)) {
+        if (((i * 2654435761) >>> 0) % 13 === 0) {
+          treePositions.push(new THREE.Vector3(x, hVal, z));
+        }
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.04,
+      flatShading: lowPolyBudget,
+      wireframe: Boolean(spec.wireframe),
+    });
+    materials.push(terrainMat);
+    const terrainMesh = new THREE.Mesh(geo, terrainMat);
+    terrainMesh.castShadow = true;
+    terrainMesh.receiveShadow = true;
+    track(terrainMesh, 0.36, 0.25);
+
+    // Cutaway diorama plinth + translucent water layer
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(size + 0.06, 0.42, size + 0.06), stoneMat);
+    track(plinth, 0.21, 0);
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      color: '#0EA5E9',
+      roughness: 0.14,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.62,
+    });
+    materials.push(waterMat);
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(size - 0.04, size - 0.04), waterMat);
+    water.rotation.x = -Math.PI / 2;
+    track(water, 0.36 + waterLevel, 0.12);
+
+    // Instanced low-poly pine forest for crisp depth with 1 draw call
+    if (treePositions.length > 0) {
+      const pineGeo = new THREE.ConeGeometry(0.14, 0.46, 6);
+      pineGeo.translate(0, 0.23, 0);
+      const pineMat = makeMat('#1F4D32', 0.86, 0.02, { useRelief: false });
+      materials.push(pineMat);
+      const pines = new THREE.InstancedMesh(pineGeo, pineMat, treePositions.length);
+      const dummy = new THREE.Object3D();
+      treePositions.forEach((tp, idx) => {
+        const s = 0.72 + (idx % 5) * 0.12;
+        dummy.position.set(tp.x, tp.y + 0.34, tp.z);
+        dummy.scale.set(s, s, s);
+        dummy.rotation.y = idx * 1.1;
+        dummy.updateMatrix();
+        pines.setMatrixAt(idx, dummy.matrix);
+      });
+      pines.instanceMatrix.needsUpdate = true;
+      pines.castShadow = true;
+      root.add(pines);
+    }
   } else {
     // Refined kinetic sculpture using TorusKnot / Lathe pedestal / Accent core
     const base = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.3, 0.42, seg), stoneMat);
     track(base, 0.21, 0);
     const column = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.96, 1.75, 6), trimMat);
     track(column, 1.3, 0.42);
-    const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.92, 0.2, lowPolyBudget ? 48 : 80, 14, 2, 3), primaryMat);
+    const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.92, 0.2, lowPolyBudget ? 48 : 80, 14, 2 + Math.floor(rng.next() * 2), 3), primaryMat);
     track(knot, 2.85, 0.95);
     const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 1), accentMat);
     track(core, 2.85, 1.42);
@@ -707,3 +1101,147 @@ export function exportObjectToStlBinary(root: THREE.Object3D): Uint8Array {
   }
   return new Uint8Array(buf);
 }
+
+export interface SceneHierarchyNode {
+  name: string;
+  type: 'Group' | 'Mesh' | 'InstancedMesh' | 'Line' | 'Object3D';
+  depth: number;
+  position: [number, number, number];
+  triangles: number;
+  childrenCount: number;
+}
+
+/** Lightweight entity-component scene graph inspector modeled after g3n/engine. */
+export function inspectSceneHierarchy(root: THREE.Object3D | null): SceneHierarchyNode[] {
+  if (!root) return [];
+  const out: SceneHierarchyNode[] = [];
+  const walk = (node: THREE.Object3D, depth: number, fallbackIdx: number) => {
+    let type: SceneHierarchyNode['type'] = 'Object3D';
+    let triangles = 0;
+    if (node instanceof THREE.InstancedMesh) {
+      type = 'InstancedMesh';
+      const idx = node.geometry.getIndex();
+      const pos = node.geometry.getAttribute('position');
+      triangles = Math.floor(((idx ? idx.count : pos?.count ?? 0) / 3)) * node.count;
+    } else if (node instanceof THREE.Mesh) {
+      type = 'Mesh';
+      const idx = node.geometry.getIndex();
+      const pos = node.geometry.getAttribute('position');
+      triangles = Math.floor((idx ? idx.count : pos?.count ?? 0) / 3);
+    } else if (node instanceof THREE.Line) {
+      type = 'Line';
+    } else if (node instanceof THREE.Group) {
+      type = 'Group';
+    }
+    const cleanName = node.name?.trim() || `${type}_${fallbackIdx}`;
+    out.push({
+      name: cleanName,
+      type,
+      depth,
+      position: [
+        Math.round(node.position.x * 1000) / 1000,
+        Math.round(node.position.y * 1000) / 1000,
+        Math.round(node.position.z * 1000) / 1000,
+      ],
+      triangles,
+      childrenCount: node.children.length,
+    });
+    node.children.forEach((child, idx) => walk(child, depth + 1, idx + 1));
+  };
+  walk(root, 0, 0);
+  return out;
+}
+
+function godotSanitizeName(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, 'N_$1') || 'KarsaNode';
+}
+
+function formatTransform3D(mat: THREE.Matrix4): string {
+  const e = mat.elements; // column-major
+  const f = (n: number) => (Number.isFinite(n) ? n.toFixed(4) : '0');
+  // Godot Transform3D expects 3x3 basis rows/cols followed by origin (x, y, z)
+  return `Transform3D(${f(e[0])}, ${f(e[4])}, ${f(e[8])}, ${f(e[1])}, ${f(e[5])}, ${f(e[9])}, ${f(e[2])}, ${f(e[6])}, ${f(e[10])}, ${f(e[12])}, ${f(e[13])}, ${f(e[14])})`;
+}
+
+/**
+ * Pure Godot 4.x text scene (.tscn format=3) exporter inspired by godotengine/godot.
+ * Emits a valid Node3D hierarchy with MeshInstance3D sub-resources, materials,
+ * DirectionalLight3D, and Camera3D ready to drop into a Godot project.
+ */
+export function exportObjectToGodotTscn(root: THREE.Object3D, sceneName = 'KarsaScene'): string {
+  root.updateMatrixWorld(true);
+  const rootName = godotSanitizeName(sceneName);
+  const subResources: string[] = [];
+  const nodes: string[] = [];
+  const size = new THREE.Vector3();
+  const box = new THREE.Box3();
+  let meshIdx = 0;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    meshIdx += 1;
+    const matResId = `StandardMaterial3D_m${meshIdx}`;
+    const meshResId = `BoxMesh_g${meshIdx}`;
+    obj.geometry.computeBoundingBox();
+    if (obj.geometry.boundingBox) box.copy(obj.geometry.boundingBox).getSize(size);
+    else size.set(1, 1, 1);
+
+    const sx = Math.max(0.05, size.x).toFixed(4);
+    const sy = Math.max(0.05, size.y).toFixed(4);
+    const sz = Math.max(0.05, size.z).toFixed(4);
+
+    let colorHex = '#cbd5e1';
+    let roughness = 0.65;
+    let metallic = 0.15;
+    const rawMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (rawMat instanceof THREE.MeshStandardMaterial) {
+      colorHex = `#${rawMat.color.getHexString()}`;
+      roughness = rawMat.roughness;
+      metallic = rawMat.metalness;
+    }
+    const r = parseInt(colorHex.slice(1, 3), 16) / 255;
+    const g = parseInt(colorHex.slice(3, 5), 16) / 255;
+    const b = parseInt(colorHex.slice(5, 7), 16) / 255;
+
+    subResources.push(
+      `[sub_resource type="StandardMaterial3D" id="${matResId}"]`,
+      `albedo_color = Color(${r.toFixed(3)}, ${g.toFixed(3)}, ${b.toFixed(3)}, 1)`,
+      `metallic = ${metallic.toFixed(2)}`,
+      `roughness = ${roughness.toFixed(2)}`,
+      '',
+      `[sub_resource type="BoxMesh" id="${meshResId}"]`,
+      `material = SubResource("${matResId}")`,
+      `size = Vector3(${sx}, ${sy}, ${sz})`,
+      '',
+    );
+
+    const nodeName = godotSanitizeName(obj.name || `Mesh_${meshIdx}`);
+    nodes.push(
+      `[node name="${nodeName}" type="MeshInstance3D" parent="."]`,
+      `transform = ${formatTransform3D(obj.matrixWorld)}`,
+      `mesh = SubResource("${meshResId}")`,
+      '',
+    );
+  });
+
+  const loadSteps = 1 + meshIdx * 2;
+  const header = [
+    `[gd_scene load_steps=${loadSteps} format=3]`,
+    '',
+  ];
+  const sceneRoot = [
+    `[node name="${rootName}" type="Node3D"]`,
+    '',
+    `[node name="KeyLight" type="DirectionalLight3D" parent="."]`,
+    `transform = Transform3D(0.8660, -0.3536, 0.3536, 0, 0.7071, 0.7071, -0.5000, -0.6124, 0.6124, 4, 6, 4)`,
+    `shadow_enabled = true`,
+    '',
+    `[node name="MainCamera" type="Camera3D" parent="."]`,
+    `transform = Transform3D(1, 0, 0, 0, 0.9397, 0.3420, 0, -0.3420, 0.9397, 0, 3.2, 8.8)`,
+    `current = true`,
+    '',
+  ];
+
+  return [...header, ...subResources, ...sceneRoot, ...nodes].join('\n');
+}
+

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Heart, Lightbulb, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
-import { buildStandaloneGameHtml } from '../engines/localGenerators';
+import { buildGameAssetZip, buildStandaloneGameHtml } from '../engines/localGenerators';
 import {
   calculateNextScore,
   checkCircleCollision,
@@ -29,7 +29,7 @@ import {
   type SquashStretch,
 } from '../engines/gameRules';
 import type { GameArchetype, GameDifficulty, GameSpec } from '../types/studio';
-import { downloadTextFile, slugify } from '../utils/download';
+import { downloadBlob, downloadTextFile, slugify } from '../utils/download';
 import type { RuntimeLimits } from '../engines/localAiRuntime';
 
 interface GameStudioProps {
@@ -283,6 +283,8 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
       last = now;
       const s = specRef.current;
       const diffMul = difficultySpeedMultiplier(s.difficulty) * s.speedScale;
+      const sfxWave: OscillatorType =
+        s.enemyShape === 'diamond' ? 'square' : s.enemyShape === 'hex' ? 'sawtooth' : 'triangle';
 
       if (phaseRef.current === 'playing') {
         elapsed += dt;
@@ -307,7 +309,7 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
           if (keysRef.current.has('Space') && fireCd <= 0) {
             bullets.push({ x: px, y: py - 18 });
             fireCd = 0.16;
-            playTone(audioRef, mutedRef.current, 520 + (rng.next() - 0.5) * 40, 0.05);
+            playTone(audioRef, mutedRef.current, 520 + (rng.next() - 0.5) * 40, 0.05, sfxWave);
           }
 
           spawnTimer -= dt;
@@ -421,7 +423,7 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
             vy = -530;
             grounded = false;
             squash = { scaleX: 0.82, scaleY: 1.2 };
-            playTone(audioRef, mutedRef.current, 460, 0.09);
+            playTone(audioRef, mutedRef.current, 460, 0.09, sfxWave);
             emitParticles(particles, px, py + 16, s.accentColor, 7, rng.next);
           }
           const wasAirborne = !grounded;
@@ -502,13 +504,62 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
       ctx.fillStyle = s.bgColor;
       ctx.fillRect(0, 0, W, H);
 
+      const theme = s.visualTheme ?? 'nebula';
+      const animT = now * 0.001;
+      if (theme === 'grid') {
+        ctx.strokeStyle = s.primaryColor;
+        ctx.globalAlpha = 0.16;
+        ctx.lineWidth = 1;
+        for (let x = 0; x <= W; x += 48) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, H);
+          ctx.stroke();
+        }
+        const scrollY = (animT * 36) % 48;
+        for (let y = scrollY; y < H; y += 48) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(W, y);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      } else if (theme === 'peaks') {
+        ctx.fillStyle = s.primaryColor;
+        ctx.globalAlpha = 0.2;
+        ctx.beginPath();
+        ctx.moveTo(0, H);
+        for (let x = 0; x <= W + 60; x += 60) {
+          ctx.lineTo(x, H * 0.68 - Math.abs(Math.sin(x * 0.009 + animT * 0.2)) * 68);
+        }
+        ctx.lineTo(W, H);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      } else if (theme === 'dusk') {
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, s.bgColor);
+        grad.addColorStop(1, `${s.accentColor}40`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+      }
+
       if (s.archetype === 'lane-racer') {
-        // Road asphalt + crisp lane dividers + glowing curbs
+        // Road asphalt + crisp lane dividers + glowing curbs + scrolling roadside posts
         ctx.fillStyle = '#1E293B';
         ctx.fillRect(roadX, 0, roadW, H);
         ctx.fillStyle = s.primaryColor;
         ctx.fillRect(roadX - 6, 0, 6, H);
         ctx.fillRect(roadX + roadW, 0, 6, H);
+        const postSpacing = 68;
+        const postOff = (roadOffset * 2.2) % postSpacing;
+        ctx.fillStyle = s.accentColor;
+        for (let pyPost = postOff - postSpacing; pyPost < H + postSpacing; pyPost += postSpacing) {
+          ctx.globalAlpha = 0.55;
+          ctx.fillRect(roadX - 24, pyPost, 8, 22);
+          ctx.fillRect(roadX + roadW + 16, pyPost, 8, 22);
+        }
+        ctx.globalAlpha = 1;
         ctx.strokeStyle = 'rgba(255,255,255,0.34)';
         ctx.lineWidth = 3;
         ctx.setLineDash([22, 22]);
@@ -521,22 +572,45 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
         }
         ctx.setLineDash([]);
       } else {
-        ctx.fillStyle = 'rgba(255,255,255,0.3)';
+        ctx.fillStyle = 'rgba(255,255,255,0.34)';
         for (const st of stars) {
           ctx.beginPath();
           ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
           ctx.fill();
         }
-        ctx.strokeStyle = 'rgba(255,255,255,0.05)';
-        ctx.lineWidth = 1;
-        for (let y = 70; y < H; y += 70) {
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(W, y);
-          ctx.stroke();
+        if (theme === 'nebula') {
+          ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+          ctx.lineWidth = 1;
+          for (let y = 70; y < H; y += 70) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(W, y);
+            ctx.stroke();
+          }
         }
         if (s.archetype === 'sky-hopper') {
-          ctx.fillStyle = 'rgba(255,255,255,0.18)';
+          // Parallax horizon clouds & drifting ridge beneath runner
+          ctx.fillStyle = s.accentColor;
+          ctx.globalAlpha = 0.14;
+          for (let c = 0; c < 4; c++) {
+            const cxCloud = ((W + 120 - ((animT * 28 + c * 220) % (W + 240))));
+            const cyCloud = 86 + (c % 2) * 54;
+            ctx.beginPath();
+            ctx.ellipse(cxCloud, cyCloud, 58, 16, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = s.primaryColor;
+          ctx.globalAlpha = 0.24;
+          ctx.beginPath();
+          ctx.moveTo(0, H - 46);
+          for (let x = 0; x <= W + 40; x += 40) {
+            ctx.lineTo(x, H - 62 - Math.abs(Math.sin(x * 0.015 + animT * 1.1)) * 30);
+          }
+          ctx.lineTo(W, H - 46);
+          ctx.closePath();
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = 'rgba(255,255,255,0.22)';
           ctx.fillRect(0, H - 46, W, 3);
         }
       }
@@ -609,18 +683,37 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
                 : e.role === 'orbiter'
                   ? '#C084FC'
                   : '#FB7185';
+        const foeShape = s.enemyShape ?? 'orb';
         if (s.archetype === 'lane-racer') {
           ctx.fillRect(e.x - 16, e.y - 24, 32, 48);
           ctx.fillStyle = '#1E293B';
           ctx.fillRect(e.x - 11, e.y + 4, 22, 10);
         } else if (e.role === 'kiter') {
           ctx.fillRect(e.x - e.r, e.y - e.r, e.r * 2, e.r * 2);
-        } else if (e.role === 'orbiter') {
+        } else if (e.role === 'orbiter' || foeShape === 'diamond') {
           ctx.beginPath();
           ctx.moveTo(e.x, e.y - e.r);
           ctx.lineTo(e.x + e.r, e.y);
           ctx.lineTo(e.x, e.y + e.r);
           ctx.lineTo(e.x - e.r, e.y);
+          ctx.closePath();
+          ctx.fill();
+        } else if (foeShape === 'saucer') {
+          ctx.beginPath();
+          ctx.ellipse(e.x, e.y, e.r * 1.25, e.r * 0.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(e.x, e.y - e.r * 0.25, e.r * 0.55, Math.PI, 0);
+          ctx.fill();
+        } else if (foeShape === 'hex') {
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = (k / 6) * Math.PI * 2;
+            const hx = e.x + Math.cos(a) * e.r;
+            const hy = e.y + Math.sin(a) * e.r;
+            if (k === 0) ctx.moveTo(hx, hy);
+            else ctx.lineTo(hx, hy);
+          }
           ctx.closePath();
           ctx.fill();
         } else {
@@ -673,7 +766,7 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
   return (
     <div className="space-y-3">
       {/* Compact top controls */}
-      <div className="flex items-center justify-between gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <select
             aria-label="Game archetype"
@@ -711,15 +804,29 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExport}
-          className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-blue-700 px-2.5 text-xs font-medium text-white hover:bg-blue-800 sm:px-3 sm:text-sm dark:bg-blue-600"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span className="sm:hidden">Export</span>
-          <span className="hidden sm:inline">Export Game</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={async () => {
+              const zipBlob = await buildGameAssetZip(spec);
+              downloadBlob(`${slugify(spec.title)}-game-assets.zip`, zipBlob);
+            }}
+            className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium hover:bg-neutral-100 sm:text-sm dark:border-neutral-700 dark:bg-[#161B20] dark:hover:bg-neutral-800"
+            title="Download full game source + 8-dir atlas, parallax, props, HUD & audio ZIP"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>ZIP</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExport}
+            className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-blue-700 px-2.5 text-xs font-medium text-white hover:bg-blue-800 sm:px-3 sm:text-sm dark:bg-blue-600"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="sm:hidden">HTML</span>
+            <span className="hidden sm:inline">Export Game</span>
+          </button>
+        </div>
       </div>
 
       {spec.archetype === 'glyph-grid' ? (
@@ -761,9 +868,9 @@ export function GameStudio({ spec, onChange, limits }: GameStudioProps) {
               placeholder="Unscramble the word"
               value={guess}
               onChange={(e) => setGuess(e.target.value)}
-              className="min-h-[44px] flex-1 rounded-lg border border-neutral-300 bg-white px-3 text-base font-medium uppercase"
+              className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-3 text-base font-medium uppercase"
             />
-            <button type="submit" className="min-h-[44px] rounded-lg bg-blue-700 px-5 text-sm font-semibold text-white">
+            <button type="submit" className="min-h-[44px] shrink-0 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white">
               Check
             </button>
           </form>

@@ -1,10 +1,11 @@
-import { createLocalProject } from '../engines/localGenerators';
+import { createLocalProject, type GenerateOptions } from '../engines/localGenerators';
 import type { ProjectKind, StudioProject } from '../types/studio';
 
 interface WorkerRequest {
   id: number;
   prompt: string;
   kind: ProjectKind;
+  opts?: GenerateOptions;
 }
 
 interface WorkerResponse {
@@ -14,9 +15,9 @@ interface WorkerResponse {
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
-  const { id, prompt, kind } = event.data;
+  const { id, prompt, kind, opts } = event.data;
   try {
-    const project = createLocalProject(prompt, kind);
+    const project = createLocalProject(prompt, kind, opts);
     const reply: WorkerResponse = { id, project };
     self.postMessage(reply);
   } catch (err) {

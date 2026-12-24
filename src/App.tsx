@@ -15,7 +15,10 @@ import {
   MessageSquare,
   Music,
   Search,
+  Shuffle,
   SlidersHorizontal,
+  ThumbsDown,
+  ThumbsUp,
 } from 'lucide-react';
 import { AudioStudio } from './components/AudioStudio';
 import { ChatView } from './components/ChatView';
@@ -35,22 +38,36 @@ import {
   type PerformanceProfile,
   type QuantizedModelSpec,
 } from './engines/localAiRuntime';
-import { buildLayeredSvgMarkup, buildWebsiteHtml, createLocalProject } from './engines/localGenerators';
+import { buildLayeredSvgMarkup, buildWebsiteHtml, createLocalProject, type GenerateOptions } from './engines/localGenerators';
+import {
+  getNextPromptVariant,
+  getPreferredTag,
+  loadLocalAiMemory,
+  recordFeedbackInMemory,
+  recordGenerationInMemory,
+  resetLocalAiMemory,
+  teachKnowledgeEntry,
+  type LocalAiMemoryState,
+} from './engines/localAiMemory';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { authFetch, initAuthListener, logOut, signInWithGoogle } from './lib/firebase';
-import type {
-  AudioSpec,
-  EngineMode,
-  GameSpec,
-  ProjectKind,
-  ProjectPayload,
-  ResearchSpec,
-  Scene3DSpec,
-  StudioProject,
-  SvgSpec,
-  VideoSpec,
-  WebSpec,
+import {
+  DRAWING_TECHNIQUES,
+  SCENE_3D_PRESETS,
+  SVG_SCENE_MODES,
+  WEB_LAYOUT_STYLES,
+  type AudioSpec,
+  type EngineMode,
+  type GameSpec,
+  type ProjectKind,
+  type ProjectPayload,
+  type ResearchSpec,
+  type Scene3DSpec,
+  type StudioProject,
+  type SvgSpec,
+  type VideoSpec,
+  type WebSpec,
 } from './types/studio';
 import { downloadTextFile, slugify } from './utils/download';
 import { saveProjectToDrive } from './utils/googleDrive';
@@ -78,7 +95,8 @@ const KIND_ITEMS: Array<{ id: ProjectKind; label: string; icon: typeof Globe }> 
 
 const STARTERS: Array<{ label: string; prompt: string; kind: ProjectKind }> = [
   { label: 'Specialty coffee shop', prompt: 'Minimalist specialty coffee shop website with warm espresso palette', kind: 'web' },
-  { label: 'Orbital station 3D', prompt: 'Interactive 3D orbital space station with rotating solar rings', kind: '3d' },
+  { label: 'Loomis character 3D', prompt: 'Heroic techwear human character with Loomis head guides and contrapposto pose', kind: '3d' },
+  { label: 'Loomis portrait art', prompt: 'Loomis portrait sketch with Reilly rhythm curves and crosshatch shading', kind: 'svg' },
   { label: 'Orbit defender game', prompt: 'Arcade space orbit defender game with retro waves', kind: 'game' },
 ];
 
@@ -110,6 +128,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [driveOverwriteProject, setDriveOverwriteProject] = useState<StudioProject | null>(null);
+  const [aiMemory, setAiMemory] = useState<LocalAiMemoryState>(() => loadLocalAiMemory());
 
   const runtimeLimits = resolveRuntimeLimits(deviceProfile, perfProfile);
 
@@ -207,7 +226,32 @@ export default function App() {
     try {
       const modelSpec = selectModelForKind(targetKind, runtimeLimits);
       governor.acquire(modelSpec, runtimeLimits, cachedPackIds.includes(modelSpec.id));
-      let created = await runLocalInference(text, targetKind, runtimeLimits.workerEnabled);
+      const variant = getNextPromptVariant(aiMemory, text, targetKind);
+      const genOpts: GenerateOptions = {
+        variant,
+        preferredLayout: getPreferredTag(aiMemory.layoutWeights, [...WEB_LAYOUT_STYLES]) as GenerateOptions['preferredLayout'],
+        preferredScene: getPreferredTag(aiMemory.sceneWeights, [...SVG_SCENE_MODES]) as GenerateOptions['preferredScene'],
+        preferredTechnique: getPreferredTag(aiMemory.techniqueWeights, [...DRAWING_TECHNIQUES]) as GenerateOptions['preferredTechnique'],
+        preferredPreset: getPreferredTag(aiMemory.presetWeights, [...SCENE_3D_PRESETS]) as GenerateOptions['preferredPreset'],
+      };
+      let created = await runLocalInference(text, targetKind, runtimeLimits.workerEnabled, genOpts);
+      const pAny = created.payload as unknown as Record<string, unknown>;
+      const nextMem = recordGenerationInMemory(
+        aiMemory,
+        text,
+        targetKind,
+        `${targetKind}:${variant}:${String(pAny.seed ?? '')}`,
+        {
+          scene: typeof pAny.scene === 'string' ? pAny.scene : undefined,
+          technique: typeof pAny.technique === 'string' ? pAny.technique : undefined,
+          preset: typeof pAny.preset === 'string' ? pAny.preset : undefined,
+          layout: typeof pAny.layoutStyle === 'string' ? pAny.layoutStyle : undefined,
+        },
+      );
+      if (created.repairNotes?.length) {
+        nextMem.repairCount += created.repairNotes.length;
+      }
+      setAiMemory(nextMem);
 
       if (engine === 'gemini' && isOnline) {
         if (targetKind === 'web') {
@@ -279,6 +323,27 @@ export default function App() {
     };
     setActive(updated);
     void persistProject(updated);
+  };
+
+  const handleRateActive = (rating: -1 | 1) => {
+    if (!active) return;
+    const nextMem = recordFeedbackInMemory(aiMemory, active.kind, active.payload, rating);
+    setAiMemory(nextMem);
+    const updated: StudioProject = { ...active, userRating: rating, updatedAt: Date.now() };
+    setActive(updated);
+    void persistProject(updated);
+    notify(rating > 0 ? 'Learned — favoring this style.' : 'Noted — trying more variety.');
+  };
+
+  const handleTeachNote = (note: string) => {
+    const res = teachKnowledgeEntry(aiMemory, note);
+    setAiMemory(res.memory);
+    notify('Saved rule to Local AI memory.');
+  };
+
+  const handleResetMemory = () => {
+    setAiMemory(resetLocalAiMemory());
+    notify('Local AI memory cleared.');
   };
 
   const handleSyncAllCloud = async () => {
@@ -605,20 +670,57 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={generating}
+                  aria-label="Generate new variation"
+                  title="New variation"
+                  onClick={() => void handleGenerate(active.prompt, active.kind)}
+                  className="min-h-[40px] rounded-lg border border-neutral-200 px-2.5 text-xs font-medium hover:bg-neutral-100 disabled:opacity-45 dark:border-neutral-700 dark:hover:bg-neutral-800 flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Vary</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Like this result"
+                  onClick={() => handleRateActive(1)}
+                  className={`min-h-[40px] min-w-[36px] rounded-lg border flex items-center justify-center shrink-0 ${
+                    active.userRating === 1
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
+                      : 'border-neutral-200 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <ThumbsUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dislike this result"
+                  onClick={() => handleRateActive(-1)}
+                  className={`min-h-[40px] min-w-[36px] rounded-lg border flex items-center justify-center shrink-0 ${
+                    active.userRating === -1
+                      ? 'border-amber-600 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400'
+                      : 'border-neutral-200 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <ThumbsDown className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => void requestDriveSave(active)}
-                  className="min-h-[40px] rounded-lg border border-neutral-200 px-3 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] rounded-lg border border-neutral-200 px-2.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
-                  <HardDrive className="h-3.5 w-3.5" /> Drive
+                  <HardDrive className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Drive</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportJson}
-                  className="min-h-[40px] rounded-lg border border-neutral-200 px-3 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] rounded-lg border border-neutral-200 px-2.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800 flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
-                  <Download className="h-3.5 w-3.5" /> JSON
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">JSON</span>
                 </button>
               </div>
             </div>
@@ -667,6 +769,8 @@ export default function App() {
           <ChatView
             engine={engine}
             online={isOnline}
+            memory={aiMemory}
+            onTeachNote={handleTeachNote}
             onGenerateFromChat={(text, k) => {
               void handleGenerate(text, k);
             }}
@@ -726,6 +830,9 @@ export default function App() {
             setMenuOpen(false);
             notify('Signed out.');
           }}
+          memory={aiMemory}
+          onTeachNote={handleTeachNote}
+          onResetMemory={handleResetMemory}
           onClose={() => setMenuOpen(false)}
         />
       )}

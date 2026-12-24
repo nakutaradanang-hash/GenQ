@@ -491,3 +491,168 @@ export function updateDynamicResolution(
   return { nextScale: rounded, powerSaveActive };
 }
 
+/**
+ * OpenAI-compatible local endpoint catalog inspired by mudler/LocalAI
+ * and coleam00/local-ai-packaged (pure offline contract; zero hardcoded keys).
+ */
+export const LOCAL_API_ENDPOINTS = {
+  models: '/v1/models',
+  chatCompletions: '/v1/chat/completions',
+  embeddings: '/v1/embeddings',
+  imageGenerations: '/v1/images/generations',
+  audioSpeech: '/v1/audio/speech',
+} as const;
+
+export type LocalApiEndpointKey = keyof typeof LOCAL_API_ENDPOINTS;
+
+export interface OpenAiCompatibleRequest {
+  endpoint: (typeof LOCAL_API_ENDPOINTS)[LocalApiEndpointKey];
+  method: 'GET' | 'POST';
+  model: string;
+  quantization: QuantizedModelSpec['quantization'];
+  backend: ExecutionBackend;
+  fallbackMode: 'deterministic-procedural';
+  body: Record<string, unknown>;
+}
+
+/** Builds a normalized OpenAI-compatible local inference request for any ProjectKind. */
+export function buildOpenAiCompatibleRequest(
+  kind: ProjectKind,
+  prompt: string,
+  limits: RuntimeLimits,
+  options?: { temperature?: number; size?: string; voice?: string },
+): OpenAiCompatibleRequest {
+  const model = selectModelForKind(kind, limits);
+  const backend = limits.tier === 'ultra-low' ? model.fallbackBackend : model.primaryBackend;
+
+  if (kind === 'svg') {
+    return {
+      endpoint: LOCAL_API_ENDPOINTS.imageGenerations,
+      method: 'POST',
+      model: model.id,
+      quantization: model.quantization,
+      backend,
+      fallbackMode: 'deterministic-procedural',
+      body: { model: model.id, prompt, size: options?.size ?? '1024x1024', response_format: 'b64_json' },
+    };
+  }
+  if (kind === 'audio') {
+    return {
+      endpoint: LOCAL_API_ENDPOINTS.audioSpeech,
+      method: 'POST',
+      model: model.id,
+      quantization: model.quantization,
+      backend,
+      fallbackMode: 'deterministic-procedural',
+      body: { model: model.id, input: prompt, voice: options?.voice ?? 'neutral', response_format: 'wav' },
+    };
+  }
+  if (kind === 'research') {
+    return {
+      endpoint: LOCAL_API_ENDPOINTS.embeddings,
+      method: 'POST',
+      model: model.id,
+      quantization: model.quantization,
+      backend,
+      fallbackMode: 'deterministic-procedural',
+      body: { model: model.id, input: prompt },
+    };
+  }
+  return {
+    endpoint: LOCAL_API_ENDPOINTS.chatCompletions,
+    method: 'POST',
+    model: model.id,
+    quantization: model.quantization,
+    backend,
+    fallbackMode: 'deterministic-procedural',
+    body: {
+      model: model.id,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: options?.temperature ?? 0.65,
+      stream: false,
+    },
+  };
+}
+
+export interface SkillPipelineStage {
+  stage: 'analyze' | 'memory' | 'route' | 'synthesize' | 'repair' | 'package';
+  label: string;
+  target: string;
+  offlineReady: boolean;
+}
+
+/** Multi-stage local AI skill orchestrator inspired by coleam00/local-ai-packaged. */
+export function planSkillPipeline(
+  prompt: string,
+  kind: ProjectKind,
+  limits: RuntimeLimits,
+): { kind: ProjectKind; promptLength: number; modelId: string; stages: SkillPipelineStage[] } {
+  const model = selectModelForKind(kind, limits);
+  const req = buildOpenAiCompatibleRequest(kind, prompt, limits);
+  const exportLabel =
+    kind === '3d' ? 'GLB / FBX / OBJ / STL / Godot .tscn'
+      : kind === 'svg' ? 'SVG / PNG / WebP / PixiJS Atlas'
+        : kind === 'video' ? 'WebM / MP4 / SRT / VTT / EDL / Script'
+          : kind === 'audio' ? 'WAV Stereo / 5.1 / Retro SFX'
+            : kind === 'game' ? 'Standalone HTML5 + ECS'
+              : kind === 'web' ? 'ZIP / HTML / PWA'
+                : 'Markdown / JSON Brief';
+
+  return {
+    kind,
+    promptLength: prompt.trim().length,
+    modelId: model.id,
+    stages: [
+      { stage: 'analyze', label: 'Semantic Intent Parse', target: 'localAiMemory.analyzePromptSemantics', offlineReady: true },
+      { stage: 'memory', label: 'Style & Note Recall', target: 'localAiMemory.getPreferredTag', offlineReady: true },
+      { stage: 'route', label: `Model Route (${req.endpoint})`, target: model.id, offlineReady: true },
+      { stage: 'synthesize', label: `Procedural ${kind.toUpperCase()} Build`, target: `localGenerators:${kind}`, offlineReady: true },
+      { stage: 'repair', label: 'Auto Schema Self-Repair', target: 'localAiMemory.repairProjectPayload', offlineReady: true },
+      { stage: 'package', label: 'Standard Export Bundle', target: exportLabel, offlineReady: true },
+    ],
+  };
+}
+
+export interface LocalAiHealthScore {
+  score: number; // 0..100
+  status: 'optimal' | 'healthy' | 'warming';
+  eligibleModels: number;
+  totalModels: number;
+  approvalRate: number;
+  summary: string;
+}
+
+export function computeSelfHealthScore(
+  stats: {
+    totalGenerations: number;
+    repairCount: number;
+    taughtCount: number;
+    positiveRatings: number;
+    negativeRatings: number;
+    cachedPacks: number;
+  },
+  limits: RuntimeLimits,
+): LocalAiHealthScore {
+  const eligibleModels = LOCAL_MODEL_REGISTRY.filter(
+    (m) => TIER_ORDER[limits.tier] >= TIER_ORDER[m.minTier] && m.ramMB <= limits.maxRamBudgetMB,
+  ).length;
+  const totalFeedback = stats.positiveRatings + stats.negativeRatings;
+  const approvalRate = totalFeedback > 0 ? stats.positiveRatings / totalFeedback : 0.75;
+
+  const modelCoverage = (eligibleModels / Math.max(1, LOCAL_MODEL_REGISTRY.length)) * 28;
+  const memoryBonus = Math.min(20, stats.taughtCount * 4 + Math.min(8, stats.totalGenerations));
+  const repairBonus = Math.min(12, 8 + stats.repairCount * 2);
+  const feedbackScore = approvalRate * 32;
+  const cacheBonus = Math.min(8, stats.cachedPacks * 2);
+
+  const score = Math.max(0, Math.min(100, Math.round(modelCoverage + memoryBonus + repairBonus + feedbackScore + cacheBonus)));
+  const status: LocalAiHealthScore['status'] = score >= 82 ? 'optimal' : score >= 60 ? 'healthy' : 'warming';
+  return {
+    score,
+    status,
+    eligibleModels,
+    totalModels: LOCAL_MODEL_REGISTRY.length,
+    approvalRate: Math.round(approvalRate * 100),
+    summary: `${score}/100 · ${eligibleModels}/${LOCAL_MODEL_REGISTRY.length} models fit ${limits.maxRamBudgetMB} MB`,
+  };
+}

@@ -1,8 +1,12 @@
 import type {
+  DramaCharacter,
   VideoCameraMotion,
   VideoCaptionPosition,
   VideoShot,
+  VideoShotFraming,
+  VideoSpec,
 } from '../types/studio';
+import { createDeterministicStream } from './gameRules';
 
 export interface VideoStylePreset {
   id: string;
@@ -457,4 +461,245 @@ export function detectVideoExportCapabilities(): VideoExportCapabilities {
     preferredMime,
     extension: preferredMime.includes('mp4') ? 'mp4' : 'webm',
   };
+}
+
+const DRAMA_NAMES = ['Raka', 'Sora', 'Nadia', 'Kael', 'Tala', 'Bima', 'Mira', 'Damar', 'Lina', 'Arjun'] as const;
+const DRAMA_TRAITS = [
+  'sharp expressive eyes, short windswept hair, warm skin tone',
+  'calm poised expression, braided dark hair, subtle silver earring',
+  'determined brow, wavy shoulder-length hair, weathered traveler look',
+  'bright curious gaze, tousled auburn hair, lean agile build',
+  'focused gaze, neat dark bob, soft natural rim lighting',
+] as const;
+const DRAMA_OUTFITS = [
+  'slate utility jacket over ivory linen shirt',
+  'indigo layered coat with bronze lapel pin',
+  'charcoal minimalist trench with subtle cyan trim',
+  'earth-toned canvas tunic with woven scarf',
+  'structured cobalt blazer over crisp monochrome knit',
+] as const;
+const DRAMA_VOICES = ['warm baritone', 'clear alto', 'measured calm', 'energetic bright', 'soft reflective'] as const;
+const FRAMING_LABELS: Record<VideoShotFraming, string> = {
+  wide: 'wide establishing shot, deep perspective, environment visible',
+  medium: 'medium waist-up shot, balanced rule-of-thirds framing',
+  closeup: 'intimate close-up portrait, shallow depth of field, facial micro-expression',
+  'over-shoulder': 'over-the-shoulder reverse shot, foreground depth blur',
+  pov: 'first-person subjective POV angle, dynamic handheld energy',
+};
+const MOTION_LABELS: Record<VideoCameraMotion, string> = {
+  static: 'locked tripod camera, subtle subject motion',
+  'zoom-in': 'slow cinematic dolly push-in toward subject',
+  'zoom-out': 'gentle pull-back reveal widening the scene',
+  'pan-left': 'smooth lateral camera pan right-to-left',
+  'pan-right': 'smooth lateral camera pan left-to-right',
+};
+
+/**
+ * Compiles dual still-image & motion-video prompts for a single shot by injecting
+ * persistent character consistency anchors (adapted from xuanyustudio/LocalMiniDrama).
+ */
+export function compileShotPrompts(
+  shot: VideoShot,
+  characters: readonly DramaCharacter[],
+  stylePresetId?: string,
+): { imagePrompt: string; videoPrompt: string } {
+  const preset = VIDEO_STYLE_PRESETS.find((p) => p.id === stylePresetId) ?? VIDEO_STYLE_PRESETS[0];
+  const framing = shot.framing ?? 'medium';
+  const motion = shot.cameraMotion ?? 'zoom-in';
+  const speakerChar = shot.speaker
+    ? characters.find((c) => c.name.toLowerCase() === shot.speaker?.toLowerCase())
+    : characters[0];
+
+  const charAnchor = speakerChar
+    ? `${speakerChar.name} (${speakerChar.appearance}, wearing ${speakerChar.outfit})`
+    : 'consistent lead character';
+
+  const baseScene = [
+    FRAMING_LABELS[framing],
+    charAnchor,
+    shot.visualNote || shot.caption,
+    preset.promptHint,
+  ].filter(Boolean).join(', ');
+
+  const imagePrompt = `${baseScene}, photorealistic still frame, crisp composition, balanced lighting, no text watermark`;
+  const dialogueHint = shot.dialogue ? `, speaking calmly: "${shot.dialogue}"` : '';
+  const videoPrompt = `${MOTION_LABELS[motion]}, ${baseScene}${dialogueHint}, smooth 24fps cinematic motion, temporal consistency`;
+  return { imagePrompt, videoPrompt };
+}
+
+/**
+ * Generates a cohesive multi-scene mini-drama script with persistent character bible
+ * and dual image/video prompts per shot (zero external APIs, deterministic by seed).
+ */
+export function generateDramaScriptAndBible(
+  prompt: string,
+  title: string,
+  keywords: readonly string[],
+  totalDurationSec = 12,
+  seed = 1337,
+  stylePresetId = 'moody_drama',
+): {
+  characters: DramaCharacter[];
+  shots: VideoShot[];
+  scriptSummary: string;
+} {
+  const rng = createDeterministicStream(seed);
+  const pick = <T,>(arr: readonly T[], offset = 0): T =>
+    arr[(Math.floor(rng.next() * arr.length) + offset) % arr.length];
+
+  const leadName = pick(DRAMA_NAMES, 0);
+  const coNameCandidate = pick(DRAMA_NAMES, 3);
+  const coName = coNameCandidate === leadName ? DRAMA_NAMES[(DRAMA_NAMES.indexOf(leadName) + 1) % DRAMA_NAMES.length] : coNameCandidate;
+
+  const characters: DramaCharacter[] = [
+    {
+      id: 'char_lead',
+      name: leadName,
+      appearance: pick(DRAMA_TRAITS, 0),
+      outfit: pick(DRAMA_OUTFITS, 0),
+      voiceTone: pick(DRAMA_VOICES, 0),
+    },
+    {
+      id: 'char_co',
+      name: coName,
+      appearance: pick(DRAMA_TRAITS, 2),
+      outfit: pick(DRAMA_OUTFITS, 2),
+      voiceTone: pick(DRAMA_VOICES, 2),
+    },
+  ];
+
+  const topic = keywords.slice(0, 3).join(' ') || prompt.trim().slice(0, 48) || title;
+  const clamped = Math.max(8, Math.min(36, totalDurationSec));
+  const beatCount = clamped >= 16 ? 5 : 4;
+  const baseDur = Math.round((clamped / beatCount) * 10) / 10;
+
+  const rawBeats: Array<{
+    framing: VideoShotFraming;
+    motion: VideoCameraMotion;
+    transition: VideoShot['transition'];
+    speaker: string;
+    caption: string;
+    visualNote: string;
+    dialogue: string;
+  }> = [
+    {
+      framing: 'wide',
+      motion: 'zoom-in',
+      transition: 'fade',
+      speaker: leadName,
+      caption: `${title}`,
+      visualNote: `Opening atmosphere establishing ${topic}`,
+      dialogue: `Everything changes the moment we step into ${topic}.`,
+    },
+    {
+      framing: 'over-shoulder',
+      motion: 'pan-right',
+      transition: 'slide',
+      speaker: coName,
+      caption: `${coName} joins the frame`,
+      visualNote: `${coName} reacting to ${leadName} in focused contrast lighting`,
+      dialogue: `Are you sure we are ready to follow this lead?`,
+    },
+    {
+      framing: 'closeup',
+      motion: 'zoom-in',
+      transition: 'cut',
+      speaker: leadName,
+      caption: 'The turning point',
+      visualNote: `Tight emotional beat as ${leadName} uncovers the core signal of ${topic}`,
+      dialogue: `Look closely — the pattern has been right here all along.`,
+    },
+    {
+      framing: 'medium',
+      motion: 'pan-left',
+      transition: 'fade',
+      speaker: coName,
+      caption: 'Decision in motion',
+      visualNote: `Shared silhouette moving forward through ${topic}`,
+      dialogue: `Then we finish this together before sundown.`,
+    },
+    {
+      framing: 'wide',
+      motion: 'zoom-out',
+      transition: 'fade',
+      speaker: leadName,
+      caption: 'Cliffhanger close',
+      visualNote: `Expansive finale widening across ${topic} with soft golden rim`,
+      dialogue: `Episode one is only the beginning.`,
+    },
+  ];
+
+  const shots: VideoShot[] = rawBeats.slice(0, beatCount).map((beat, idx) => {
+    const dur = idx === beatCount - 1
+      ? Math.max(1.5, Math.round((clamped - baseDur * (beatCount - 1)) * 10) / 10)
+      : baseDur;
+    const baseShot: VideoShot = {
+      id: `drama_shot_${idx + 1}`,
+      durationSec: dur,
+      caption: beat.caption,
+      visualNote: beat.visualNote,
+      transition: beat.transition,
+      cameraMotion: beat.motion,
+      framing: beat.framing,
+      speaker: beat.speaker,
+      dialogue: beat.dialogue,
+    };
+    const prompts = compileShotPrompts(baseShot, characters, stylePresetId);
+    return { ...baseShot, ...prompts };
+  });
+
+  const scriptSummary = `${beatCount}-shot drama anchored by ${leadName} & ${coName} around "${topic}".`;
+  return { characters, shots, scriptSummary };
+}
+
+export function buildDialogueScriptText(
+  title: string,
+  characters: readonly DramaCharacter[],
+  shots: readonly VideoShot[],
+  episodeNumber = 1,
+): string {
+  const lines: string[] = [
+    `TITLE: ${title}`,
+    `EPISODE: ${episodeNumber}`,
+    '',
+    'CHARACTER BIBLE:',
+    ...characters.map((c) => `- ${c.name}: ${c.appearance}; ${c.outfit} [voice: ${c.voiceTone}]`),
+    '',
+    'SCENE SCRIPT & DUAL PROMPTS:',
+  ];
+  shots.forEach((shot, i) => {
+    lines.push(
+      '',
+      `[SHOT ${i + 1}] ${shot.durationSec.toFixed(1)}s · ${(shot.framing ?? 'medium').toUpperCase()} · ${shot.cameraMotion ?? 'static'}`,
+      `ACTION: ${shot.visualNote}`,
+      ...(shot.dialogue ? [`${(shot.speaker ?? 'NARRATOR').toUpperCase()}: "${shot.dialogue}"`] : []),
+      ...(shot.imagePrompt ? [`IMAGE_PROMPT: ${shot.imagePrompt}`] : []),
+      ...(shot.videoPrompt ? [`VIDEO_PROMPT: ${shot.videoPrompt}`] : []),
+    );
+  });
+  return lines.join('\n') + '\n';
+}
+
+export function exportDramaScriptJson(spec: VideoSpec): string {
+  const characters = spec.characters ?? [];
+  const shots = (spec.shots ?? []).map((s) => {
+    if (s.imagePrompt && s.videoPrompt) return s;
+    const compiled = compileShotPrompts(s, characters, spec.stylePreset);
+    return { ...s, ...compiled };
+  });
+  return JSON.stringify(
+    {
+      format: 'karsa-mini-drama-v1',
+      title: spec.title,
+      episodeNumber: spec.episodeNumber ?? 1,
+      stylePreset: spec.stylePreset ?? 'docu_real',
+      aspectRatio: spec.aspectRatio,
+      fps: spec.fps,
+      scriptSummary: spec.scriptSummary ?? spec.subtitle,
+      characters,
+      shots,
+    },
+    null,
+    2,
+  );
 }

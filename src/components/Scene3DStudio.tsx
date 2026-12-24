@@ -5,23 +5,39 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { Camera, ChevronDown, ChevronUp, Download, Grid3x3, RotateCw, Upload } from 'lucide-react';
+import { Camera, ChevronDown, ChevronUp, Crosshair, Download, Grid3x3, RotateCw, Upload } from 'lucide-react';
 import {
+  CAMERA_PERSPECTIVES,
+  DIRECTION_8_ANGLES,
+  HUMAN_HAIR_STYLES,
+  HUMAN_OUTFIT_STYLES,
+  HUMAN_POSES,
+  HUMAN_PROPORTIONS,
   SCENE_3D_PRESETS,
+  type CameraPerspective,
+  type Direction8,
+  type HumanHairStyle,
+  type HumanOutfitStyle,
+  type HumanPosePreset,
+  type HumanProportionStyle,
   type Scene3DLightingRig,
   type Scene3DMaterialFinish,
   type Scene3DPreset,
   type Scene3DSpec,
 } from '../types/studio';
+import { defaultHumanConfig } from '../engines/localAiMemory';
+import { buildSpriteSheetAtlasMetadata } from '../engines/loomisDrawingEngine';
 import {
   buildProcedural3DGroup,
   computeScene3DStats,
   createProceduralPbrMaps,
   detectSoftwareGl,
   disposeObject3D,
+  exportObjectToGodotTscn,
   exportObjectToObjAscii,
   exportObjectToStlBinary,
   inspect3DBinaryHeader,
+  resolve8DirCameraPosition,
   resolveLightingRig,
   SCENE_3D_FINISHES,
   SCENE_3D_LIGHTING_RIGS,
@@ -77,12 +93,15 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
     loadFile: (file: File) => Promise<void>;
     clearCustom: () => void;
     setCameraPreset: (p: 'hero' | 'top' | 'side') => void;
+    setAnglePerspective: (dir: Direction8, persp: CameraPerspective) => void;
+    export8DirAtlas: () => void;
     exportPng: () => void;
     exportGlb: () => void;
     exportGltf: () => void;
     exportFbx: () => void;
     exportObj: () => void;
     exportStl: () => void;
+    exportGodotTscn: () => void;
   } | null>(null);
 
   specRef.current = spec;
@@ -352,6 +371,55 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         camTargetPos = _v.clone();
         requestRender();
       },
+      setAnglePerspective: (dir, persp) => {
+        const pt = resolve8DirCameraPosition(dir, persp, 9.6, controls.target.y);
+        _v.set(pt.x, pt.y, pt.z);
+        camTargetPos = _v.clone();
+        requestRender();
+      },
+      export8DirAtlas: () => {
+        const cell = 256;
+        const cols = 4;
+        const rows = 2;
+        const sheet = document.createElement('canvas');
+        sheet.width = cell * cols;
+        sheet.height = cell * rows;
+        const sctx = sheet.getContext('2d');
+        if (!sctx) return;
+
+        const savedPos = camera.position.clone();
+        const savedRot = controls.autoRotate;
+        const persp = specRef.current.perspective ?? 'eye-level';
+        controls.autoRotate = false;
+
+        DIRECTION_8_ANGLES.forEach((dir, idx) => {
+          const pt = resolve8DirCameraPosition(dir, persp, 9.6, controls.target.y);
+          camera.position.set(pt.x, pt.y, pt.z);
+          camera.lookAt(controls.target);
+          renderer.render(scene, camera);
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          sctx.drawImage(renderer.domElement, col * cell, row * cell, cell, cell);
+          sctx.fillStyle = 'rgba(0,0,0,0.62)';
+          sctx.fillRect(col * cell + 6, row * cell + 6, 46, 20);
+          sctx.fillStyle = '#FFFFFF';
+          sctx.font = 'bold 12px monospace';
+          sctx.fillText(dir, col * cell + 14, row * cell + 20);
+        });
+
+        camera.position.copy(savedPos);
+        camera.lookAt(controls.target);
+        controls.autoRotate = savedRot;
+        renderer.render(scene, camera);
+
+        const slug = slugify(specRef.current.title);
+        sheet.toBlob((blob) => {
+          if (blob) downloadBlob(`${slug}-8dir-atlas.png`, blob);
+        }, 'image/png');
+        const meta = buildSpriteSheetAtlasMetadata(slug, cell, cell, persp, cols);
+        downloadTextFile(`${slug}-8dir-atlas.json`, JSON.stringify(meta, null, 2), 'application/json');
+        setStatusMsg('Exported 8-Dir Atlas (PNG + JSON).');
+      },
       exportPng: () => {
         renderer.render(scene, camera);
         renderer.domElement.toBlob((blob) => {
@@ -409,6 +477,12 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
         downloadBlob(`${slugify(specRef.current.title)}.stl`, new Blob([stl as BlobPart], { type: 'model/stl' }));
         setStatusMsg('Exported STL.');
       },
+      exportGodotTscn: () => {
+        if (!currentGroup) return;
+        const tscn = exportObjectToGodotTscn(currentGroup, specRef.current.title);
+        downloadTextFile(`${slugify(specRef.current.title)}.tscn`, tscn, 'text/plain;charset=utf-8');
+        setStatusMsg('Exported Godot (.tscn).');
+      },
     };
 
     rebuild();
@@ -458,7 +532,18 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
     spec.materialFinish,
     spec.wireframe,
     spec.autoRotate,
+    spec.seed,
+    spec.human,
   ]);
+
+  const humanCfg = spec.human ?? defaultHumanConfig();
+  const updateHuman = (patch: Partial<typeof humanCfg>) => {
+    onChange({
+      ...spec,
+      preset: 'humanoid',
+      human: { ...humanCfg, ...patch },
+    });
+  };
 
   const triLabel = stats.triangles >= 1000 ? `${(stats.triangles / 1000).toFixed(1)}k` : String(stats.triangles);
 
@@ -528,12 +613,14 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
               <ChevronDown className="h-3 w-3" />
             </button>
             {exportOpen && (
-              <div className="absolute top-10 right-0 z-20 flex w-32 flex-col overflow-hidden rounded-lg border border-white/15 bg-neutral-900 py-1 text-xs text-white shadow-lg">
+              <div className="absolute top-10 right-0 z-20 flex w-36 flex-col overflow-hidden rounded-lg border border-white/15 bg-neutral-900 py-1 text-xs text-white shadow-lg">
                 <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGlb(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">GLB (Binary)</button>
                 <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGltf(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">GLTF (JSON)</button>
                 <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportFbx(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">FBX (ASCII)</button>
                 <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportObj(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">OBJ (Mesh)</button>
                 <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportStl(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">STL (Print)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportGodotTscn(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">Godot (.tscn)</button>
+                <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.export8DirAtlas(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">8-Dir Atlas</button>
                 <button type="button" onClick={() => { setExportOpen(false); actionsRef.current?.exportPng(); }} className="min-h-[36px] px-3 text-left hover:bg-white/15">PNG Render</button>
               </div>
             )}
@@ -556,7 +643,14 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
               <select
                 aria-label="3D scene preset"
                 value={spec.preset}
-                onChange={(e) => onChange({ ...spec, preset: e.target.value as Scene3DPreset })}
+                onChange={(e) => {
+                  const nextPreset = e.target.value as Scene3DPreset;
+                  onChange({
+                    ...spec,
+                    preset: nextPreset,
+                    human: nextPreset === 'humanoid' ? (spec.human ?? defaultHumanConfig()) : spec.human,
+                  });
+                }}
                 className="min-h-[34px] rounded-md bg-white/14 px-2 capitalize text-xs text-white"
               >
                 {SCENE_3D_PRESETS.map((p) => (
@@ -633,6 +727,36 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
               </div>
 
               <div className="flex items-center gap-1">
+                <select
+                  aria-label="8-direction camera angle"
+                  value={spec.direction ?? 'S'}
+                  onChange={(e) => {
+                    const dir = e.target.value as Direction8;
+                    const persp = spec.perspective ?? 'eye-level';
+                    onChange({ ...spec, direction: dir, autoRotate: false });
+                    actionsRef.current?.setAnglePerspective(dir, persp);
+                  }}
+                  className="min-h-[30px] rounded-md bg-white/14 px-1.5 text-xs text-white"
+                >
+                  {DIRECTION_8_ANGLES.map((d) => (
+                    <option key={d} value={d} className="text-neutral-900">{d}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="3D camera perspective"
+                  value={spec.perspective ?? 'eye-level'}
+                  onChange={(e) => {
+                    const persp = e.target.value as CameraPerspective;
+                    const dir = spec.direction ?? 'S';
+                    onChange({ ...spec, perspective: persp, autoRotate: false });
+                    actionsRef.current?.setAnglePerspective(dir, persp);
+                  }}
+                  className="min-h-[30px] rounded-md bg-white/14 px-1.5 text-xs capitalize text-white"
+                >
+                  {CAMERA_PERSPECTIVES.map((p) => (
+                    <option key={p} value={p} className="capitalize text-neutral-900">{p.replace('-', ' ')}</option>
+                  ))}
+                </select>
                 {(['hero', 'top', 'side'] as const).map((view) => (
                   <button
                     key={view}
@@ -644,6 +768,59 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
                   </button>
                 ))}
               </div>
+
+              {spec.preset === 'humanoid' && (
+                <div className="flex w-full flex-wrap items-center gap-2 border-t border-white/12 pt-2">
+                  <select
+                    aria-label="Character proportion"
+                    value={humanCfg.proportion}
+                    onChange={(e) => updateHuman({ proportion: e.target.value as HumanProportionStyle })}
+                    className="min-h-[32px] rounded-md bg-white/14 px-2 capitalize text-xs text-white"
+                  >
+                    {HUMAN_PROPORTIONS.map((p) => (
+                      <option key={p} value={p} className="capitalize text-neutral-900">{p}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Character pose"
+                    value={humanCfg.pose}
+                    onChange={(e) => updateHuman({ pose: e.target.value as HumanPosePreset })}
+                    className="min-h-[32px] rounded-md bg-white/14 px-2 capitalize text-xs text-white"
+                  >
+                    {HUMAN_POSES.map((p) => (
+                      <option key={p} value={p} className="capitalize text-neutral-900">{p}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Character outfit"
+                    value={humanCfg.outfitStyle}
+                    onChange={(e) => updateHuman({ outfitStyle: e.target.value as HumanOutfitStyle })}
+                    className="min-h-[32px] rounded-md bg-white/14 px-2 capitalize text-xs text-white"
+                  >
+                    {HUMAN_OUTFIT_STYLES.map((o) => (
+                      <option key={o} value={o} className="capitalize text-neutral-900">{o}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Character hair"
+                    value={humanCfg.hairStyle}
+                    onChange={(e) => updateHuman({ hairStyle: e.target.value as HumanHairStyle })}
+                    className="min-h-[32px] rounded-md bg-white/14 px-2 capitalize text-xs text-white"
+                  >
+                    {HUMAN_HAIR_STYLES.map((h) => (
+                      <option key={h} value={h} className="capitalize text-neutral-900">{h}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label="Toggle Loomis guides"
+                    onClick={() => updateHuman({ showLoomisGuides: !humanCfg.showLoomisGuides })}
+                    className={`flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-xs font-medium ${humanCfg.showLoomisGuides ? 'bg-sky-500 text-white' : 'bg-white/14 text-white/80 hover:bg-white/24'}`}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" /> Loomis
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -668,8 +845,15 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
                 <select
                   aria-label="Mobile 3D scene preset"
                   value={spec.preset}
-                  onChange={(e) => onChange({ ...spec, preset: e.target.value as Scene3DPreset })}
-                  className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+                  onChange={(e) => {
+                    const nextPreset = e.target.value as Scene3DPreset;
+                    onChange({
+                      ...spec,
+                      preset: nextPreset,
+                      human: nextPreset === 'humanoid' ? (spec.human ?? defaultHumanConfig()) : spec.human,
+                    });
+                  }}
+                  className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-neutral-50 px-1.5 text-[11px] capitalize dark:border-neutral-700 dark:bg-neutral-900"
                 >
                   {SCENE_3D_PRESETS.map((p) => (
                     <option key={p} value={p} className="capitalize">{p}</option>
@@ -735,6 +919,39 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
               </div>
             </div>
 
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                aria-label="Mobile 8-direction angle"
+                value={spec.direction ?? 'S'}
+                onChange={(e) => {
+                  const dir = e.target.value as Direction8;
+                  const persp = spec.perspective ?? 'eye-level';
+                  onChange({ ...spec, direction: dir, autoRotate: false });
+                  actionsRef.current?.setAnglePerspective(dir, persp);
+                }}
+                className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 px-2 dark:border-neutral-700 dark:bg-neutral-900"
+              >
+                {DIRECTION_8_ANGLES.map((d) => (
+                  <option key={d} value={d}>Dir: {d}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Mobile camera perspective"
+                value={spec.perspective ?? 'eye-level'}
+                onChange={(e) => {
+                  const persp = e.target.value as CameraPerspective;
+                  const dir = spec.direction ?? 'S';
+                  onChange({ ...spec, perspective: persp, autoRotate: false });
+                  actionsRef.current?.setAnglePerspective(dir, persp);
+                }}
+                className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 px-2 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+              >
+                {CAMERA_PERSPECTIVES.map((p) => (
+                  <option key={p} value={p} className="capitalize">{p.replace('-', ' ')}</option>
+                ))}
+              </select>
+            </div>
+
             <div className="grid grid-cols-5 gap-1.5">
               {(['hero', 'top', 'side'] as const).map((view) => (
                 <button
@@ -763,6 +980,63 @@ export function Scene3DStudio({ spec, onChange, limits }: Scene3DStudioProps) {
                 <RotateCw className="h-4 w-4" />
               </button>
             </div>
+
+            {spec.preset === 'humanoid' && (
+              <div className="space-y-2 border-t border-neutral-100 pt-2.5 dark:border-neutral-800">
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    aria-label="Mobile character proportion"
+                    value={humanCfg.proportion}
+                    onChange={(e) => updateHuman({ proportion: e.target.value as HumanProportionStyle })}
+                    className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 px-2 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+                  >
+                    {HUMAN_PROPORTIONS.map((p) => (
+                      <option key={p} value={p} className="capitalize">{p}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Mobile character pose"
+                    value={humanCfg.pose}
+                    onChange={(e) => updateHuman({ pose: e.target.value as HumanPosePreset })}
+                    className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 px-2 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+                  >
+                    {HUMAN_POSES.map((p) => (
+                      <option key={p} value={p} className="capitalize">{p}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <select
+                    aria-label="Mobile character outfit"
+                    value={humanCfg.outfitStyle}
+                    onChange={(e) => updateHuman({ outfitStyle: e.target.value as HumanOutfitStyle })}
+                    className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 px-1.5 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+                  >
+                    {HUMAN_OUTFIT_STYLES.map((o) => (
+                      <option key={o} value={o} className="capitalize">{o}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Mobile character hair"
+                    value={humanCfg.hairStyle}
+                    onChange={(e) => updateHuman({ hairStyle: e.target.value as HumanHairStyle })}
+                    className="min-h-[36px] rounded-lg border border-neutral-200 bg-neutral-50 px-1.5 capitalize dark:border-neutral-700 dark:bg-neutral-900"
+                  >
+                    {HUMAN_HAIR_STYLES.map((h) => (
+                      <option key={h} value={h} className="capitalize">{h}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label="Toggle mobile Loomis guides"
+                    onClick={() => updateHuman({ showLoomisGuides: !humanCfg.showLoomisGuides })}
+                    className={`min-h-[36px] rounded-lg font-medium flex items-center justify-center gap-1 ${humanCfg.showLoomisGuides ? 'bg-sky-600 text-white' : 'border border-neutral-200 bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900'}`}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" /> Guides
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

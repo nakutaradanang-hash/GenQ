@@ -1,20 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import JSZip from 'jszip';
 import {
+  buildGameAssetZip,
   buildLayeredSvgMarkup,
   buildStandaloneGameHtml,
   buildWebsiteHtml,
   createLocalProject,
   generateLocal3DSpec,
+  generateLocalAudioSpec,
   generateLocalGameSpec,
+  generateLocalResearchSpec,
+  generateLocalSvgSpec,
+  generateLocalVideoSpec,
   generateLocalWebSpec,
 } from './localGenerators';
 import {
+  analyzePromptSemantics,
+  createEmptyMemoryState,
+  getPreferredTag,
+  recordFeedbackInMemory,
+  repairProjectPayload,
+  teachKnowledgeEntry,
+} from './localAiMemory';
+import {
+  buildDialogueScriptText,
   buildEdlTimelineText,
   buildSrtSubtitles,
   buildVttSubtitles,
+  compileShotPrompts,
   computeCameraTransform,
   duplicateShot,
+  exportDramaScriptJson,
+  generateDramaScriptAndBible,
   generateVideoShots,
   inspectVideoBinaryHeader,
   moveShot,
@@ -35,6 +53,12 @@ import {
   countActiveAttackers,
   createDeterministicStream,
   createParticlePool,
+  createEcsWorld,
+  spawnEcsEntity,
+  addEcsComponent,
+  queryEcs,
+  removeEcsEntity,
+  stepEcsTransforms,
   dampSquashStretch,
   deriveSessionSeed,
   difficultySpeedMultiplier,
@@ -50,24 +74,64 @@ import {
   buildProcedural3DGroup,
   computeScene3DStats,
   disposeObject3D,
+  exportObjectToGodotTscn,
   exportObjectToObjAscii,
   exportObjectToStlBinary,
   inspect3DBinaryHeader,
+  inspectSceneHierarchy,
+  resolve8DirCameraPosition,
   sampleTileableReliefField,
 } from './scene3DEngine';
+import {
+  applyKuwaharaToRgba,
+  build8DirectionSpriteSheetSvg,
+  buildLoomisPortraitSvg,
+  buildPerspectiveGridSvg,
+  buildPixiSpritesheetManifest,
+  buildSpriteSheetAtlasMetadata,
+  castShadow2D,
+  compose3x3GridSvg,
+  computeNormalFromHeightmap,
+  computePbrShading,
+  expandLSystem,
+  fbm2D,
+  generateFaceLandmarks68,
+  generateOklchHarmony,
+  generateProceduralScatter,
+  generateWfcGrid,
+  hexToOklch,
+  oklchToHex,
+  quantizeNotan5,
+  renderPixelsToAscii,
+  sampleWoodMarble,
+  sdfRoundBox,
+  sdfSmoothUnion,
+  sdfSphere,
+  solveTwoBoneIk2D,
+  valueNoise2D,
+  voronoiNoise2D,
+} from './loomisDrawingEngine';
+import { CAMERA_PERSPECTIVES, DIRECTION_8_ANGLES, RETRO_SFX_PRESETS } from '../types/studio';
 import * as THREE from 'three';
 import {
   buildSpatialMix,
   encodeWavMono,
   encodeWavStereo,
   encodeWavSurround51,
+  fillDeterministicNoise,
+  getMusicalScaleForAudio,
+  synthesizeRetroSfx,
 } from './wavEncoder';
 import {
   buildOfflineArchitectureBlueprint,
+  buildOpenAiCompatibleRequest,
   classifyDevice,
   computeMemoryBudget,
+  computeSelfHealthScore,
+  LOCAL_API_ENDPOINTS,
   LOCAL_MODEL_REGISTRY,
   ModelMemoryGovernor,
+  planSkillPipeline,
   resolveRuntimeLimits,
   selectModelForKind,
   shouldEvictCaches,
@@ -405,6 +469,633 @@ test('upgraded gameRules handles particle pool, enemy AI FSM, coyote/buffer, and
   assert.ok(buildStandaloneGameHtml(puzzle).includes('Unscramble'));
 });
 
+test('local AI memory supports semantic diversity, anti-repetition variants, self-learning, and self-repair', () => {
+  // Different prompts must produce genuinely distinct specs
+  const coffeeWeb = generateLocalWebSpec('Minimalist specialty coffee shop website');
+  const cyberWeb = generateLocalWebSpec('Neon cyber security analytics dashboard');
+  assert.notEqual(coffeeWeb.accentHex, cyberWeb.accentHex);
+  assert.notEqual(coffeeWeb.tagline, cyberWeb.tagline);
 
+  const citySvg = generateLocalSvgSpec('Cyberpunk neon city skyline at night');
+  const oceanSvg = generateLocalSvgSpec('Calm ocean sunset over coral island');
+  const loomisSvg = generateLocalSvgSpec('Loomis portrait sketch with crosshatch shading');
+  assert.equal(citySvg.scene, 'cityscape');
+  assert.equal(oceanSvg.scene, 'ocean-sunset');
+  assert.equal(loomisSvg.scene, 'loomis-portrait');
+  assert.equal(loomisSvg.technique, 'hatching');
+  assert.ok(buildLayeredSvgMarkup(loomisSvg).includes('Loomis Cranial Ball'));
 
+  // Repeating the same prompt with different variants yields varied output
+  const v0 = generateLocalWebSpec('Modern design studio', { variant: 0 });
+  const v1 = generateLocalWebSpec('Modern design studio', { variant: 1 });
+  assert.notEqual(v0.layoutStyle, v1.layoutStyle);
+
+  const a0 = generateLocalAudioSpec('Warm lofi chill beat', { variant: 0 });
+  const a1 = generateLocalAudioSpec('Warm lofi chill beat', { variant: 1 });
+  assert.notEqual(a0.seed, a1.seed);
+
+  const rOcean = generateLocalResearchSpec('Panduan wisata pantai dan laut tenang');
+  const rHuman = generateLocalResearchSpec('Teknik anatomi wajah loomis karakter 3d');
+  assert.notEqual(rOcean.sections[0].bullets[0], rHuman.sections[0].bullets[0]);
+
+  // Self-learning & custom memory teaching
+  let mem = createEmptyMemoryState();
+  const taught = teachKnowledgeEntry(mem, 'Always favor crisp cobalt paper layouts');
+  mem = taught.memory;
+  assert.equal(mem.taughtKnowledge.length, 1);
+  mem = recordFeedbackInMemory(mem, 'svg', loomisSvg, 1);
+  assert.equal(getPreferredTag(mem.sceneWeights, ['horizon', 'loomis-portrait']), 'loomis-portrait');
+
+  const brainTeach = generateLocalBrainReply('ingat: gunakan warna biru tua untuk proyek laut', [], 'architect', mem);
+  assert.ok(brainTeach.taughtNote?.includes('biru tua'));
+  const brainRecall = generateLocalBrainReply('warna biru laut', [], 'architect', mem);
+  assert.ok(brainRecall.model === 'local-brain-rag-v3');
+
+  // Automatic self-repair fixes malformed specs cleanly
+  const badAudio = repairProjectPayload('audio', {
+    title: 'Broken',
+    genre: 'lofi',
+    bpm: 999,
+    rootNote: 10,
+    steps: [],
+    durationBars: 2,
+    ttsScript: '',
+  });
+  assert.equal(badAudio.repaired, true);
+  assert.equal(badAudio.payload.bpm, 220);
+  assert.equal(badAudio.payload.steps.length, 4);
+
+  const sem = analyzePromptSemantics('Chibi samurai girl with spiky pink hair in armor');
+  assert.equal(sem.isPortraitOrHuman, true);
+  assert.equal(sem.humanHints.proportion, 'chibi');
+  assert.equal(sem.humanHints.hairStyle, 'spiky');
+  assert.equal(sem.humanHints.outfitStyle, 'armor');
+});
+
+test('3D Loomis humanoid character generator builds valid geometry across proportions and poses', () => {
+  for (const prompt of [
+    'Heroic techwear human character with Loomis guides and contrapposto pose',
+    'Chibi knight armor warrior with spiky hair in guard pose',
+    'Realistic slender robe mage with bun hair running',
+  ]) {
+    const project = createLocalProject(prompt, '3d');
+    assert.equal(project.kind, '3d');
+    if (project.kind === '3d' && 'preset' in project.payload) {
+      assert.equal(project.payload.preset, 'humanoid');
+      assert.ok(project.payload.human, 'humanoid must include human config');
+      const built = buildProcedural3DGroup(project.payload, undefined, true);
+      const st = computeScene3DStats(built.root);
+      assert.ok(st.triangles > 200, `humanoid should have rich geometry (${st.triangles} tris)`);
+      assert.ok(st.parts >= 2);
+      disposeObject3D(built.root);
+    }
+  }
+});
+
+test('8-direction Loomis photoreal portrait, sprite atlas, 3x3 grid, and ASCII exporter work accurately', () => {
+  const baseCtx = {
+    w: 800,
+    h: 600,
+    seed: 1337,
+    scene: 'sprite-sheet-8dir' as const,
+    technique: 'photoreal' as const,
+    showGuides: true,
+    direction: 'S' as const,
+    perspective: 'eye-level' as const,
+    primary: '#1D4ED8',
+    secondary: '#38BDF8',
+    ink: '#0F172A',
+    muted: '#64748B',
+    bg: '#F8FAFC',
+    surface: '#FFFFFF',
+  };
+
+  // Every direction & perspective produces valid distinct portrait markup
+  const frontSvg = buildLoomisPortraitSvg({ ...baseCtx, direction: 'S', perspective: 'eye-level' });
+  const backSvg = buildLoomisPortraitSvg({ ...baseCtx, direction: 'N', perspective: 'high-angle' });
+  assert.ok(frontSvg.includes('S 0°'));
+  assert.ok(backSvg.includes('N 180°'));
+  assert.notEqual(frontSvg, backSvg);
+
+  // 8-direction sprite sheet contains all 8 compass directions
+  const sheetSvg = build8DirectionSpriteSheetSvg(baseCtx);
+  for (const dir of DIRECTION_8_ANGLES) {
+    assert.ok(sheetSvg.includes(`${dir} ·`), `Missing direction ${dir} in 8-dir sprite sheet`);
+  }
+
+  // Atlas metadata matches sprite sheet layout
+  const atlas = buildSpriteSheetAtlasMetadata('hero', 256, 256, 'isometric', 4);
+  assert.equal(atlas.frames.length, 8);
+  assert.equal(atlas.sheetWidth, 1024);
+  assert.equal(atlas.sheetHeight, 512);
+  assert.equal(atlas.frames[4].direction, 'N');
+  assert.equal(atlas.frames[4].row, 1);
+
+  // 3x3 contact sheet grid includes 9 cells
+  const grid = compose3x3GridSvg(baseCtx);
+  assert.ok(grid.includes('3x3 Character Study Sheet'));
+  assert.ok(grid.includes('photoreal'));
+  assert.ok(grid.includes('blueprint'));
+
+  // Luminance-to-ASCII exporter maps dark pixels to dense glyphs and white to spaces
+  const rgba = new Uint8ClampedArray([
+    0, 0, 0, 255, 255, 255, 255, 255,
+    0, 0, 0, 255, 255, 255, 255, 255,
+  ]);
+  const ascii = renderPixelsToAscii(rgba, 2, 2, 2);
+  assert.ok(ascii.includes('@'));
+  assert.ok(ascii.includes(' '));
+
+  // Prompt inference recognizes 8-dir sprite sheet and photorealistic keywords
+  const inferred = generateLocalSvgSpec('Photorealistic knight 8 direction sprite sheet isometric');
+  assert.equal(inferred.scene, 'sprite-sheet-8dir');
+  assert.equal(inferred.technique, 'photoreal');
+  assert.equal(inferred.perspective, 'isometric');
+});
+
+test('procedural 3D terrain preset and shared 8-direction camera rig work cleanly', () => {
+  const terrainSpec = generateLocal3DSpec('Procedural volcanic mountain island terrain diorama');
+  assert.equal(terrainSpec.preset, 'terrain');
+  assert.equal(terrainSpec.perspective, 'isometric');
+
+  const built = buildProcedural3DGroup(terrainSpec, undefined, true);
+  const st = computeScene3DStats(built.root);
+  assert.ok(st.triangles > 800, `Expected rich terrain mesh (${st.triangles} tris)`);
+  disposeObject3D(built.root);
+
+  // Verify 8-direction + 5-perspective camera solver produces unique finite positions
+  const seen = new Set<string>();
+  for (const p of CAMERA_PERSPECTIVES) {
+    const pos = resolve8DirCameraPosition('S', p, 9.6, 2.0);
+    assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z));
+    seen.add(`${p}:${pos.y.toFixed(2)}`);
+  }
+  assert.equal(seen.size, CAMERA_PERSPECTIVES.length);
+
+  const front = resolve8DirCameraPosition('S', 'eye-level', 10, 2);
+  const back = resolve8DirCameraPosition('N', 'eye-level', 10, 2);
+  assert.ok(front.z > 0 && back.z < 0);
+});
+
+test('retro arcade SFX synthesizer generates deterministic PCM and valid WAV for all 8 presets', () => {
+  for (const preset of RETRO_SFX_PRESETS) {
+    const a = synthesizeRetroSfx(preset, 101);
+    const b = synthesizeRetroSfx(preset, 101);
+    assert.equal(a.samples.length, b.samples.length);
+    assert.ok(a.samples.length > 500);
+    assert.equal(a.samples[100], b.samples[100], `Seeded SFX ${preset} must be deterministic`);
+
+    // Ensure non-silent peak and safe [-1, 1] bounds
+    let peak = 0;
+    for (let i = 0; i < a.samples.length; i++) {
+      const abs = Math.abs(a.samples[i]);
+      assert.ok(abs <= 1.0001, `Sample out of range for ${preset}`);
+      if (abs > peak) peak = abs;
+    }
+    assert.ok(peak > 0.08, `SFX ${preset} should not be silent (peak=${peak})`);
+
+    const wav = encodeWavMono(a.samples, a.sampleRate);
+    assert.equal(String.fromCharCode(...wav.slice(0, 4)), 'RIFF');
+    assert.equal(String.fromCharCode(...wav.slice(8, 12)), 'WAVE');
+  }
+});
+
+test('LocalMiniDrama generates character bible, dual prompts, dialogue script, and JSON bundle', () => {
+  const drama = generateDramaScriptAndBible(
+    'Rainy midnight mystery in Jakarta',
+    'Midnight Signal',
+    ['mystery', 'jakarta', 'rain'],
+    18,
+    777,
+    'film_noir',
+  );
+  assert.equal(drama.characters.length, 2);
+  assert.notEqual(drama.characters[0].name, drama.characters[1].name);
+  assert.equal(drama.shots.length, 5);
+  assert.ok(drama.shots[0].imagePrompt?.includes(drama.characters[0].name));
+  assert.ok(drama.shots[0].videoPrompt?.includes(drama.shots[0].dialogue!));
+
+  const recompiled = compileShotPrompts(
+    { ...drama.shots[0], framing: 'closeup', cameraMotion: 'zoom-in' },
+    drama.characters,
+    'golden_hour',
+  );
+  assert.ok(recompiled.imagePrompt.includes('close-up portrait'));
+  assert.ok(recompiled.videoPrompt.includes('push-in'));
+
+  const spec = generateLocalVideoSpec('Sci-fi drama episode dialogue in neon harbor');
+  assert.ok(spec.characters && spec.characters.length === 2);
+  const txt = buildDialogueScriptText(spec.title, spec.characters!, spec.shots ?? [], 1);
+  assert.ok(txt.includes('CHARACTER BIBLE:') && txt.includes('IMAGE_PROMPT:'));
+  const json = JSON.parse(exportDramaScriptJson(spec));
+  assert.equal(json.format, 'karsa-mini-drama-v1');
+  assert.equal(json.shots.length, spec.shots!.length);
+});
+
+test('LocalAI OpenAI-compatible router, skill pipeline planner, and health scorecard work offline', () => {
+  const profile = classifyDevice({ deviceMemoryGB: 2, hardwareConcurrency: 4, hasWebGl2: true });
+  const limits = resolveRuntimeLimits(profile, 'lite');
+
+  const svgReq = buildOpenAiCompatibleRequest('svg', 'Loomis portrait', limits);
+  assert.equal(svgReq.endpoint, LOCAL_API_ENDPOINTS.imageGenerations);
+  assert.equal(svgReq.fallbackMode, 'deterministic-procedural');
+
+  const audioReq = buildOpenAiCompatibleRequest('audio', 'Retro coin SFX', limits);
+  assert.equal(audioReq.endpoint, LOCAL_API_ENDPOINTS.audioSpeech);
+
+  const webReq = buildOpenAiCompatibleRequest('web', 'Coffee shop site', limits);
+  assert.equal(webReq.endpoint, LOCAL_API_ENDPOINTS.chatCompletions);
+
+  const pipeline = planSkillPipeline('Build a Godot terrain', '3d', limits);
+  assert.equal(pipeline.stages.length, 6);
+  assert.ok(pipeline.stages.every((s) => s.offlineReady));
+
+  const health = computeSelfHealthScore(
+    { totalGenerations: 6, repairCount: 2, taughtCount: 3, positiveRatings: 5, negativeRatings: 1, cachedPacks: 2 },
+    limits,
+  );
+  assert.ok(health.score >= 60 && health.score <= 100);
+  assert.ok(health.summary.includes('/100'));
+
+  const hits = retrieveKnowledge('godot tscn pixijs ecs', 2);
+  assert.ok(hits.some((d) => d.id === 'godot-ecs-pixi'));
+  const dramaHits = retrieveKnowledge('localminidrama dual prompt bible', 2);
+  assert.ok(dramaHits.some((d) => d.id === 'local-mini-drama'));
+});
+
+test('Godot 4 .tscn exporter and g3n-style hierarchy inspector produce valid scene trees', () => {
+  const spec = generateLocal3DSpec('Coastal lighthouse beacon');
+  const built = buildProcedural3DGroup(spec, undefined, true);
+  const tree = inspectSceneHierarchy(built.root);
+  assert.ok(tree.length >= 4);
+  assert.equal(tree[0].depth, 0);
+
+  const tscn = exportObjectToGodotTscn(built.root, 'CoastalLighthouse');
+  assert.ok(tscn.startsWith('[gd_scene load_steps='));
+  assert.ok(tscn.includes('format=3'));
+  assert.ok(tscn.includes('type="Node3D"'));
+  assert.ok(tscn.includes('type="MeshInstance3D"'));
+  assert.ok(tscn.includes('type="DirectionalLight3D"'));
+  assert.ok(tscn.includes('type="Camera3D"'));
+  disposeObject3D(built.root);
+});
+
+test('PixiJS spritesheet manifest and Crafty-inspired 2D ECS kernel work accurately', () => {
+  const pixi = buildPixiSpritesheetManifest('ranger', 128, 128, 'isometric', 4);
+  assert.equal(Object.keys(pixi.frames).length, 8);
+  assert.deepEqual(pixi.meta.size, { w: 512, h: 256 });
+  assert.equal(pixi.meta.perspective, 'isometric');
+  assert.deepEqual(pixi.frames['ranger_s.png'].frame, { x: 0, y: 0, w: 128, h: 128 });
+  assert.deepEqual(pixi.frames['ranger_n.png'].frame, { x: 0, y: 128, w: 128, h: 128 });
+
+  const world = createEcsWorld();
+  const hero = spawnEcsEntity(world, { transform: { x: 10, y: 20, vx: 50, vy: 0 }, tag: 'player' });
+  addEcsComponent(world, hero.id, 'health', { hp: 100, maxHp: 100 });
+  const wall = spawnEcsEntity(world, { transform: { x: 90, y: 90 }, tag: 'solid' });
+
+  assert.equal(queryEcs(world, ['transform', 'health']).length, 1);
+  assert.equal(queryEcs(world, ['transform']).length, 2);
+  stepEcsTransforms(world, 0.05);
+  assert.equal(hero.components.transform?.x, 12.5);
+  assert.equal(removeEcsEntity(world, wall.id), true);
+  assert.equal(world.entities.size, 1);
+});
+
+test('3-layer anatomy: 68 facial landmarks morph by yaw/expression, 2-bone IK holds lengths, perspective grids render', () => {
+  const neutral = generateFaceLandmarks68(200, 200, 80, 0, 0, 'neutral');
+  const smile = generateFaceLandmarks68(200, 200, 80, 0, 0, 'smile');
+  const serious = generateFaceLandmarks68(200, 200, 80, 0, 0, 'serious');
+  const turned = generateFaceLandmarks68(200, 200, 80, Math.PI / 4, 0.1, 'neutral');
+  assert.equal(neutral.length, 68);
+  assert.ok(smile[48].y < neutral[48].y, 'smile lifts mouth corners');
+  assert.ok(serious[19].y > neutral[19].y, 'serious lowers brows');
+  assert.ok(turned[30].x > neutral[30].x, 'positive yaw shifts nose right');
+
+  const ik = solveTwoBoneIk2D(0, 0, 80, 20, 60, 50, 1);
+  assert.equal(ik.clamped, false);
+  const d1 = Math.hypot(ik.elbow.x, ik.elbow.y);
+  const d2 = Math.hypot(ik.end.x - ik.elbow.x, ik.end.y - ik.elbow.y);
+  assert.ok(Math.abs(d1 - 60) < 0.05);
+  assert.ok(Math.abs(d2 - 50) < 0.05);
+  const far = solveTwoBoneIk2D(0, 0, 500, 0, 60, 50, -1);
+  assert.equal(far.clamped, true);
+  assert.ok(far.end.x < 110.1);
+
+  for (const mode of ['1-point', '2-point', '3-point', '5-point', 'isometric'] as const) {
+    const svg = buildPerspectiveGridSvg(800, 600, mode);
+    assert.ok(svg.startsWith('<g '), `${mode} grid should return SVG group`);
+  }
+  assert.equal(buildPerspectiveGridSvg(800, 600, 'none'), '');
+});
+
+test('3-layer shading: PBR terms, Notan-5 quantization, heightmap normals, and 2D raycast shadows are accurate', () => {
+  const lit = computePbrShading(0, 0, 1, 0, 0, 1, 0, 0, 1, 32, 1, 0.18);
+  const dark = computePbrShading(0, 0, -1, 0, 0, 1, 0, 0, 1, 32, 1, 0.18);
+  assert.ok(lit.diffuse > 0.99);
+  assert.ok(lit.specular > 0.99);
+  assert.equal(dark.diffuse, 0);
+  assert.ok(dark.sss > 0, 'back-facing normal receives fake subsurface scattering');
+  assert.ok(lit.total > dark.total);
+  assert.equal(quantizeNotan5(0.37), 0.25);
+  assert.equal(quantizeNotan5(0.89), 1);
+
+  const heights = new Float32Array(16).fill(0.5);
+  heights[5] = 0.9;
+  const normals = computeNormalFromHeightmap(heights, 4, 4, 2);
+  assert.equal(normals.length, 64);
+  assert.ok(normals[3] === 255);
+
+  const occ = [{ x: 50, y: 0, r: 10 }];
+  assert.equal(castShadow2D(0, 0, 100, 0, occ), true);
+  assert.equal(castShadow2D(0, 40, 100, 40, occ), false);
+});
+
+test('3-layer procedural textures, L-System, WFC, SDF, Kuwahara filter, and OKLCH harmonies are deterministic', () => {
+  const v1 = valueNoise2D(1.3, 2.7, 99);
+  assert.equal(v1, valueNoise2D(1.3, 2.7, 99));
+  assert.ok(v1 >= 0 && v1 <= 1);
+  assert.ok(fbm2D(2.1, 3.4, 4, 99) >= 0 && fbm2D(2.1, 3.4, 4, 99) <= 1);
+  assert.ok(voronoiNoise2D(1.2, 1.8, 99) >= 0 && voronoiNoise2D(1.2, 1.8, 99) <= 1);
+  const wood = sampleWoodMarble(0.5, 0.7, 'wood', 42);
+  const marble = sampleWoodMarble(0.5, 0.7, 'marble', 42);
+  assert.ok(wood >= 0 && wood <= 1 && marble >= 0 && marble <= 1);
+  assert.equal(generateProceduralScatter(100, 100, 40, 12, 77).length, 12);
+
+  const lsys = expandLSystem('F', { F: 'F[+F]F' }, 2);
+  assert.ok(lsys.length > 5 && lsys.includes('['));
+
+  const wfc = generateWfcGrid(6, 4, 123);
+  assert.equal(wfc.length, 4);
+  assert.equal(wfc[0].length, 6);
+
+  assert.ok(sdfSphere(0, 0, 0, 1) < 0);
+  assert.ok(sdfRoundBox(2, 0, 0, 1, 1, 1, 0.1) > 0);
+  assert.ok(sdfSmoothUnion(0.2, 0.2, 0.5) < 0.2);
+
+  // Kuwahara filter preserves RGBA dimensions and alpha
+  const img = new Uint8ClampedArray(6 * 6 * 4);
+  for (let i = 0; i < img.length; i += 4) {
+    img[i] = (i * 7) % 256;
+    img[i + 1] = (i * 3) % 256;
+    img[i + 2] = 120;
+    img[i + 3] = 255;
+  }
+  const filtered = applyKuwaharaToRgba(img, 6, 6, 1);
+  assert.equal(filtered.length, img.length);
+  assert.equal(filtered[3], 255);
+
+  const oklch = hexToOklch('#1D4ED8');
+  assert.ok(oklch.L > 0.3 && oklch.L < 0.7);
+  const roundtrip = oklchToHex(oklch.L, oklch.C, oklch.h);
+  assert.match(roundtrip, /^#[0-9a-f]{6}$/);
+  assert.equal(generateOklchHarmony('#1D4ED8', 'triadic').length, 3);
+  assert.equal(generateOklchHarmony('#1D4ED8', 'split-complementary').length, 3);
+});
+
+test('localGenerators infers 3-layer methods, world scenes, techniques, and renders SVG markup cleanly', () => {
+  const asaroSpec = generateLocalSvgSpec('Photoreal asaro portrait with 68 landmarks smile strand hair complementary 2-point notan cross contour');
+  assert.equal(asaroSpec.headMethod, 'asaro');
+  assert.equal(asaroSpec.expression, 'smile');
+  assert.equal(asaroSpec.harmony, 'complementary');
+  assert.equal(asaroSpec.perspectiveGrid, '2-point');
+  assert.equal(asaroSpec.showNotan, true);
+  assert.equal(asaroSpec.showCrossContour, true);
+  assert.equal(asaroSpec.strandHair, true);
+  const asaroSvg = buildLayeredSvgMarkup(asaroSpec);
+  assert.ok(asaroSvg.includes('<svg'));
+  assert.ok(asaroSvg.includes('karsaNotan5'));
+
+  const kuwSpec = generateLocalSvgSpec('L-system fractal tree kuwahara atmosphere');
+  assert.equal(kuwSpec.scene, 'lsystem-nature');
+  assert.equal(kuwSpec.technique, 'kuwahara');
+  assert.equal(kuwSpec.showAtmosphere, true);
+  assert.ok(buildLayeredSvgMarkup(kuwSpec).includes('karsaKuwahara'));
+
+  const wfcSpec = generateLocalSvgSpec('WFC city grid low-poly');
+  assert.equal(wfcSpec.scene, 'wfc-city');
+  assert.equal(wfcSpec.technique, 'low-poly');
+
+  const sdfSpec = generateLocalSvgSpec('SDF raymarch sculpture stipple');
+  assert.equal(sdfSpec.scene, 'sdf-sculpture');
+  assert.equal(sdfSpec.technique, 'stipple');
+});
+
+test('audio engine shares deterministic noise and scales and varies same-prompt variants', () => {
+  const bufA = new Float32Array(32);
+  const bufB = new Float32Array(32);
+  fillDeterministicNoise(bufA, 77);
+  fillDeterministicNoise(bufB, 77);
+  assert.deepEqual(Array.from(bufA), Array.from(bufB));
+  assert.ok(bufA.every((v) => v >= -1 && v <= 1));
+
+  const scale = getMusicalScaleForAudio('ambient', 1);
+  assert.ok(scale.intervals.length >= 6);
+  const a0 = generateLocalAudioSpec('Warm lofi chill beat', { variant: 0 });
+  const a1 = generateLocalAudioSpec('Warm lofi chill beat', { variant: 1 });
+  assert.ok(a0.scaleName && a1.scaleName);
+  assert.ok(a0.waveform && a1.waveform);
+  assert.ok(
+    a0.bpm !== a1.bpm || a0.rootNote !== a1.rootNote || a0.scaleName !== a1.scaleName || a0.waveform !== a1.waveform,
+    'same audio prompt across variants must produce distinct musical parameters',
+  );
+});
+
+test('game asset SVG scenes (parallax, props, HUD) infer cleanly and wrap legacy scenes universally', () => {
+  const parallax = generateLocalSvgSpec('Parallax side-scroller game background with atmosphere');
+  assert.equal(parallax.scene, 'parallax-scene');
+  assert.ok(buildLayeredSvgMarkup(parallax).includes('karsaAtmosHaze'));
+
+  const props = generateLocalSvgSpec('Fantasy game props sheet sword shield potion chest');
+  assert.equal(props.scene, 'game-props');
+  const propsSvg = buildLayeredSvgMarkup(props);
+  assert.ok(propsSvg.includes('BLADE') && propsSvg.includes('POTION') && propsSvg.includes('CRYSTAL'));
+
+  const hud = generateLocalSvgSpec('Sci-fi game HUD kit with minimap and health bar');
+  assert.equal(hud.scene, 'game-hud');
+  const hudSvg = buildLayeredSvgMarkup(hud);
+  assert.ok(hudSvg.includes('SCORE') && hudSvg.includes('QUEST'));
+
+  const cityGrid = generateLocalSvgSpec('Neon cityscape with 2-point perspective and atmosphere');
+  const citySvg = buildLayeredSvgMarkup(cityGrid);
+  assert.ok(citySvg.includes('karsaAtmosHaze'), 'legacy cityscape now receives atmospheric haze overlay');
+});
+
+test('same-prompt game generation varies visual themes, enemy shapes, and standalone HTML', () => {
+  const g0 = generateLocalGameSpec('Orbit space defender arcade', { variant: 0 });
+  const g1 = generateLocalGameSpec('Orbit space defender arcade', { variant: 1 });
+  assert.ok(g0.visualTheme && g1.visualTheme);
+  assert.ok(g0.enemyShape && g1.enemyShape);
+  assert.ok(g0.visualTheme !== g1.visualTheme || g0.enemyShape !== g1.enemyShape || g0.primaryColor !== g1.primaryColor);
+
+  const html0 = buildStandaloneGameHtml(g0);
+  const html1 = buildStandaloneGameHtml(g1);
+  assert.ok(html0.includes('drawBackdrop') && html0.includes('drawFoe'));
+  assert.notEqual(html0, html1);
+
+  const gridShooter = generateLocalGameSpec('Neon cyber grid space shooter arcade');
+  assert.equal(gridShooter.archetype, 'orbit-defender');
+  assert.equal(gridShooter.visualTheme, 'grid');
+});
+
+test('repairProjectPayload validates and clamps 3-layer SVG, Audio, and Game diversity fields', () => {
+  const repairedSvg = repairProjectPayload('svg', {
+    aspectRatio: '1:1',
+    imageSize: '1K',
+    title: 'Bad SVG',
+    subtitle: '',
+    bgColor: '#FFFFFF',
+    layers: [],
+    headMethod: 'invalid-head' as any,
+    bodyMethod: 'invalid-body' as any,
+    perspectiveGrid: 'invalid-grid' as any,
+    expression: 'invalid-exp' as any,
+    harmony: 'invalid-harmony' as any,
+    lightAzimuthDeg: 999,
+    lightElevationDeg: -90,
+  });
+  assert.equal(repairedSvg.repaired, true);
+  assert.equal(repairedSvg.payload.headMethod, 'loomis');
+  assert.equal(repairedSvg.payload.bodyMethod, 'bridgman');
+  assert.equal(repairedSvg.payload.perspectiveGrid, 'none');
+  assert.equal(repairedSvg.payload.expression, 'neutral');
+  assert.equal(repairedSvg.payload.harmony, 'analogous');
+  assert.equal(repairedSvg.payload.lightAzimuthDeg, 360);
+  assert.equal(repairedSvg.payload.lightElevationDeg, -20);
+
+  const repairedAudio = repairProjectPayload('audio', {
+    title: 'Bad Audio',
+    genre: 'lofi',
+    bpm: 90,
+    rootNote: 60,
+    steps: [],
+    durationBars: 2,
+    ttsScript: '',
+    scaleName: 'not-a-scale',
+    waveform: 'noise' as any,
+    swing: 0.9,
+  });
+  assert.equal(repairedAudio.payload.scaleName, 'minor-pentatonic');
+  assert.equal(repairedAudio.payload.waveform, 'triangle');
+  assert.equal(repairedAudio.payload.swing, 0.35);
+
+  const repairedGame = repairProjectPayload('game', {
+    title: 'Bad Game',
+    archetype: 'orbit-defender',
+    primaryColor: '#1D4ED8',
+    accentColor: '#38BDF8',
+    bgColor: '#0B1120',
+    speedScale: 1,
+    visualTheme: 'invalid-theme' as any,
+    enemyShape: 'invalid-shape' as any,
+    words: [],
+  });
+  assert.equal(repairedGame.payload.visualTheme, 'nebula');
+  assert.equal(repairedGame.payload.enemyShape, 'orb');
+  assert.ok(repairedGame.payload.words && repairedGame.payload.words.length > 0);
+});
+
+test('localAiBrain retrieves 3-layer stack and game asset docs and detects new SVG keywords', () => {
+  const stackDocs = generateLocalBrainReply('explain asaro kuwahara oklch shading stack', [], 'architect', createEmptyMemoryState());
+  assert.ok(stackDocs.matchedTopics.some((t) => t.toLowerCase().includes('3-layer')));
+
+  const assetDocs = generateLocalBrainReply('jelaskan generator parallax hud props untuk game', [], 'architect', createEmptyMemoryState());
+  assert.ok(assetDocs.matchedTopics.some((t) => t.toLowerCase().includes('game asset')));
+  assert.equal(assetDocs.suggestedKind, 'svg');
+  assert.equal(assetDocs.language, 'id');
+});
+
+test('same-prompt character portraits rotate 3-layer fields across variants and 3x3 grid includes new techniques', () => {
+  const p0 = generateLocalSvgSpec('Human character portrait sketch', { variant: 0 });
+  const p1 = generateLocalSvgSpec('Human character portrait sketch', { variant: 1 });
+  const p2 = generateLocalSvgSpec('Human character portrait sketch', { variant: 2 });
+  assert.ok(
+    p1.headMethod !== p2.headMethod || p1.expression !== p2.expression || p1.harmony !== p2.harmony || p1.lightAzimuthDeg !== p2.lightAzimuthDeg,
+    'variant 1 and 2 of the same portrait prompt must vary construction/lighting/harmony',
+  );
+  assert.notEqual(p0.lightAzimuthDeg, p1.lightAzimuthDeg);
+
+  const ctx = {
+    w: 960,
+    h: 540,
+    seed: 1,
+    scene: 'sprite-sheet-8dir' as const,
+    technique: 'photoreal' as const,
+    showGuides: false,
+    direction: 'S' as const,
+    perspective: 'eye-level' as const,
+    headMethod: 'asaro' as const,
+    bodyMethod: 'robo-bean' as const,
+    primary: '#1D4ED8',
+    secondary: '#38BDF8',
+    ink: '#0F172A',
+    muted: '#64748B',
+    bg: '#F8FAFC',
+    surface: '#FFFFFF',
+  };
+  assert.ok(build8DirectionSpriteSheetSvg(ctx).includes('ASARO/ROBO-BEAN'));
+  const grid1 = compose3x3GridSvg(ctx);
+  assert.ok(grid1.includes('kuwahara'));
+  assert.ok(grid1.includes('watercolor'));
+  assert.ok(grid1.includes('low-poly'));
+  const grid0 = compose3x3GridSvg({ ...ctx, seed: 0 });
+  assert.ok(grid0.includes('stipple'));
+});
+
+test('lofi keyword beats warm/acoustic and variant > 0 breaks preferredScene/Technique lock', () => {
+  const lofi = generateLocalAudioSpec('Warm lofi chill beat');
+  assert.equal(lofi.genre, 'lofi');
+
+  const v0 = generateLocalSvgSpec('Minimal studio concept', { variant: 0, preferredScene: 'emblem', preferredTechnique: 'blueprint' });
+  const v1 = generateLocalSvgSpec('Minimal studio concept', { variant: 1, preferredScene: 'emblem', preferredTechnique: 'blueprint' });
+  assert.equal(v0.scene, 'emblem');
+  assert.equal(v0.technique, 'blueprint');
+  assert.ok(v1.scene !== 'emblem' || v1.technique !== 'blueprint');
+});
+
+test('8-direction sprite sheet genuinely foreshortens head/torso/legs across camera perspectives', () => {
+  const base = {
+    w: 960,
+    h: 540,
+    seed: 77,
+    scene: 'sprite-sheet-8dir' as const,
+    technique: 'photoreal' as const,
+    showGuides: false,
+    direction: 'S' as const,
+    primary: '#1D4ED8',
+    secondary: '#38BDF8',
+    ink: '#0F172A',
+    muted: '#64748B',
+    bg: '#F8FAFC',
+    surface: '#FFFFFF',
+  };
+  const eyeSvg = build8DirectionSpriteSheetSvg({ ...base, perspective: 'eye-level' });
+  const topSvg = build8DirectionSpriteSheetSvg({ ...base, perspective: 'top-down' });
+  const lowSvg = build8DirectionSpriteSheetSvg({ ...base, perspective: 'low-angle' });
+  assert.notEqual(eyeSvg, topSvg);
+  assert.notEqual(topSvg, lowSvg);
+  assert.notEqual(eyeSvg, lowSvg);
+  assert.ok(topSvg.includes('TOP-DOWN') && lowSvg.includes('LOW-ANGLE'));
+});
+
+test('buildGameAssetZip packages playable HTML5 source, 8-dir PixiJS atlas, parallax, props, HUD, and audio spec', async () => {
+  const spec = generateLocalGameSpec('Cyber dusk space defender arcade');
+  const blob = await buildGameAssetZip(spec);
+  assert.ok(blob.size > 1000);
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  for (const name of [
+    'index.html',
+    'game.spec.json',
+    'assets/hero-8dir-atlas.svg',
+    'assets/hero-8dir-pixi.json',
+    'assets/parallax-bg.svg',
+    'assets/props-sheet.svg',
+    'assets/hud-kit.svg',
+    'assets/soundtrack.spec.json',
+    'README.md',
+  ]) {
+    assert.ok(zip.file(name), `Missing ${name} in exported game asset ZIP`);
+  }
+  const pixi = JSON.parse(await zip.file('assets/hero-8dir-pixi.json')!.async('string'));
+  assert.equal(Object.keys(pixi.frames).length, 8);
+});
 

@@ -1,4 +1,46 @@
+import type { AudioGenre } from '../types/studio';
+import { createDeterministicStream } from './gameRules';
+
 export type AudioChannelMode = 'stereo' | 'spatial-3d' | 'surround-51';
+
+export const MUSICAL_SCALES: Record<string, readonly number[]> = {
+  'minor-pentatonic': [0, 3, 5, 7, 10, 12, 15, 17],
+  'major-pentatonic': [0, 2, 4, 7, 9, 12, 14, 16],
+  dorian: [0, 2, 3, 5, 7, 9, 10, 12],
+  lydian: [0, 2, 4, 6, 7, 9, 11, 12],
+  hirajoshi: [0, 2, 3, 7, 8, 12, 14, 15],
+  'harmonic-minor': [0, 2, 3, 5, 7, 8, 11, 12],
+};
+
+const GENRE_SCALE_POOLS: Record<AudioGenre, readonly string[]> = {
+  lofi: ['dorian', 'minor-pentatonic', 'major-pentatonic'],
+  ambient: ['lydian', 'hirajoshi', 'major-pentatonic'],
+  chiptune: ['minor-pentatonic', 'major-pentatonic', 'harmonic-minor'],
+  synthwave: ['harmonic-minor', 'dorian', 'minor-pentatonic'],
+  acoustic: ['major-pentatonic', 'dorian', 'lydian'],
+};
+
+/** Selects a deterministic musical scale tailored to genre and seed/variant. */
+export function getMusicalScaleForAudio(
+  genre: AudioGenre,
+  seed = 42,
+  explicitScaleName?: string,
+): { name: string; intervals: readonly number[] } {
+  if (explicitScaleName && MUSICAL_SCALES[explicitScaleName]) {
+    return { name: explicitScaleName, intervals: MUSICAL_SCALES[explicitScaleName] };
+  }
+  const pool = GENRE_SCALE_POOLS[genre] ?? GENRE_SCALE_POOLS.lofi;
+  const idx = Math.abs(seed) % pool.length;
+  const name = pool[idx];
+  return { name, intervals: MUSICAL_SCALES[name] };
+}
+
+/** Fills a Float32Array with deterministic white noise in [-1, 1] using FNV/Xorshift PRNG. */
+export function fillDeterministicNoise(out: Float32Array, seed = 42): Float32Array {
+  const rng = createDeterministicStream(seed);
+  for (let i = 0; i < out.length; i++) out[i] = rng.next() * 2 - 1;
+  return out;
+}
 
 function writeAscii(view: DataView, offset: number, str: string) {
   for (let i = 0; i < str.length; i++) {
@@ -196,4 +238,117 @@ export function buildSpatialMix(
   }
 
   return encodeWavSurround51([fl, fr, fc, lfe, bl, br], sampleRate);
+}
+
+/**
+ * Deterministic retro arcade sound effect synthesizer inspired by
+ * abagames/good-old-game-sound-generator & sounds-some-sounds.
+ * Pure PCM math (runs in Node tests, Web Worker, and browser).
+ */
+export function synthesizeRetroSfx(
+  preset: 'coin' | 'laser' | 'jump' | 'explosion' | 'powerup' | 'hit' | 'select' | 'fanfare',
+  seed = 42,
+  sampleRate = 22050,
+): { samples: Float32Array; sampleRate: number; durationSec: number } {
+  const durationMap: Record<typeof preset, number> = {
+    coin: 0.34,
+    laser: 0.28,
+    jump: 0.26,
+    explosion: 0.56,
+    powerup: 0.48,
+    hit: 0.18,
+    select: 0.12,
+    fanfare: 0.72,
+  };
+  const durationSec = durationMap[preset];
+  const length = Math.floor(sampleRate * durationSec);
+  const out = new Float32Array(length);
+
+  // Deterministic LCG seeded PRNG (matches gameRules determinism with zero circular import)
+  let s = (seed >>> 0) || 1;
+  const rand = () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+  const pitchJitter = 0.92 + rand() * 0.18;
+  let phase = 0;
+
+  for (let i = 0; i < length; i++) {
+    const t = i / sampleRate;
+    const p = t / durationSec;
+    let freq = 440;
+    let env = 1;
+    let wave = 0;
+
+    switch (preset) {
+      case 'coin': {
+        freq = (p < 0.28 ? 987 : 1318) * pitchJitter;
+        env = p < 0.02 ? p / 0.02 : Math.pow(1 - p, 1.5);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = Math.sin(phase) > 0 ? 0.55 : -0.55;
+        break;
+      }
+      case 'laser': {
+        freq = (1320 * Math.pow(0.12, p)) * pitchJitter;
+        env = Math.pow(1 - p, 1.25);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = ((phase / Math.PI) % 2) - 1; // sawtooth
+        break;
+      }
+      case 'jump': {
+        freq = (240 + 520 * Math.pow(p, 0.7)) * pitchJitter;
+        env = Math.sin(Math.min(1, p * 1.1) * Math.PI * 0.5) * Math.pow(1 - p, 0.85);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = Math.sin(phase) > 0 ? 0.52 : -0.52;
+        break;
+      }
+      case 'explosion': {
+        freq = 120 * Math.pow(0.18, p);
+        env = Math.pow(1 - p, 1.7);
+        const noise = rand() * 2 - 1;
+        // Sample-and-hold crushed retro noise
+        const hold = i % Math.max(1, Math.floor(1 + p * 8)) === 0 ? noise : (out[i - 1] ?? 0);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = hold * 0.78 + Math.sin(phase) * 0.28;
+        break;
+      }
+      case 'powerup': {
+        const arp = [523, 659, 784, 1046, 1318];
+        const idx = Math.min(arp.length - 1, Math.floor(p * arp.length));
+        freq = arp[idx] * pitchJitter * (1 + Math.sin(t * 48) * 0.02);
+        env = Math.pow(1 - p, 0.65);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = Math.asin(Math.sin(phase)) * (2 / Math.PI) * 0.78; // triangle
+        break;
+      }
+      case 'hit': {
+        freq = (180 * (1 - p * 0.65)) * pitchJitter;
+        env = Math.pow(1 - p, 2.1);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = (rand() * 2 - 1) * 0.45 + (Math.sin(phase) > 0 ? 0.55 : -0.55);
+        break;
+      }
+      case 'select': {
+        freq = (660 + (p > 0.4 ? 220 : 0)) * pitchJitter;
+        env = Math.pow(1 - p, 1.2);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = Math.sin(phase) > 0 ? 0.42 : -0.42;
+        break;
+      }
+      case 'fanfare': {
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        const idx = Math.min(notes.length - 1, Math.floor(p * notes.length));
+        const localP = (p * notes.length) % 1;
+        freq = notes[idx] * pitchJitter * (1 + Math.sin(t * 28) * 0.012);
+        env = (idx === notes.length - 1 ? Math.pow(1 - localP, 0.8) : 0.92 - localP * 0.25) * Math.min(1, p * 20);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        wave = (Math.sin(phase) > 0 ? 0.45 : -0.45) + Math.sin(phase * 0.5) * 0.22;
+        break;
+      }
+    }
+
+    out[i] = Math.max(-1, Math.min(1, wave * env * 0.78));
+  }
+
+  return { samples: out, sampleRate, durationSec };
 }

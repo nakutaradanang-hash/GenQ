@@ -12,6 +12,7 @@ import {
   listUserProjects,
   upsertUserProject,
 } from './src/db/projects.ts';
+import { PROJECT_KINDS } from './src/types/studio.ts';
 
 dotenv.config();
 
@@ -69,7 +70,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
 const projectSchema = z.object({
   localId: z.string().min(1).max(120),
   title: z.string().min(1).max(160),
-  kind: z.enum(['web', 'svg', '3d', 'video', 'audio', 'game', 'research']),
+  kind: z.enum(PROJECT_KINDS),
   prompt: z.string().min(1).max(4000),
   summary: z.string().max(1000).default(''),
   engine: z.enum(['local', 'gemini']).default('local'),
